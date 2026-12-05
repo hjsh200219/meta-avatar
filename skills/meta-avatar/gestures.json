@@ -1,0 +1,35 @@
+{
+  "_note": "Jev 가 장면마다 고르는 닫힌 제스처 목록. ko = Jev 판단 기준(언제 쓰는가), motion_prompt = HeyGen 에 보내는 영어 지시(1,200자 이하). 2026-12-05 사용자 「포즈나 제스처를 Jev로 스크립트에 적합한 것을 골라서」",
+  "hook": {
+    "ko": "영상 첫머리에서 시청자를 붙잡는 질문·공감 유도·문제 제기. 「~할 때 있지?」「혹시 ~?」처럼 말을 거는 문장",
+    "motion_prompt": "Lean slightly toward the camera with raised eyebrows and an engaged, curious expression. Open one palm toward the viewer as if asking them a question. Keep the movement natural and moderate."
+  },
+  "warning": {
+    "ko": "하지 말라는 경고·주의·금지. 「절대 ~하지 마」「~하면 안 돼」「주의해」",
+    "motion_prompt": "Serious, concerned expression with a slight head shake. Raise one hand with the palm facing the camera in a gentle stop gesture, then lower it. Keep shoulders steady."
+  },
+  "explain": {
+    "ko": "이유·원리·과정을 차분히 설명하는 본론. 정보 전달이 중심인 문장",
+    "motion_prompt": "Calm, confident expression. Use both hands with open palms at chest height, moving them slightly apart and together as if laying out an idea. Small natural nods while speaking."
+  },
+  "list": {
+    "ko": "여러 항목·단계·방법을 하나씩 짚는 열거. 「첫째」「그리고」「~도 마찬가지」처럼 항목이 이어지는 문장",
+    "motion_prompt": "Friendly, clear expression. Count points on the fingers of one hand, touching each finger with the other hand's index finger as each item is mentioned. Small nods between items."
+  },
+  "emphasize": {
+    "ko": "핵심 결론·가장 중요한 한 가지를 힘주어 말함. 「~부터 봐야 해」「핵심은 ~」",
+    "motion_prompt": "Confident, focused expression. Make a firm but small downward hand gesture with one hand, as if pinning down a key point, synchronized with the stressed words. Brief direct eye contact with the camera."
+  },
+  "expert": {
+    "ko": "전문가로서 경험·근거·권위를 밝힘. 「전문의로서」「경험상」「연구에 따르면」",
+    "motion_prompt": "Thoughtful, trustworthy expression. Place one hand lightly on the chest, then extend it outward with an open palm. Measured, calm movement and a slight nod."
+  },
+  "empathy": {
+    "ko": "시청자의 불편·걱정에 공감하고 안심시킴. 「불편할 수 있어」「걱정하지 마」",
+    "motion_prompt": "Warm, gentle expression with a soft smile. Tilt the head slightly and bring both hands together softly in front of the body. Slow, reassuring movement."
+  },
+  "cta": {
+    "ko": "끝맺음·행동 유도·인사. 「구독과 좋아요」「상담해」「감사합니다」「~원장이야」",
+    "motion_prompt": "Bright, friendly smile. Give a small nod and gesture toward the viewer with an open hand, then bring the hands together. Relaxed, welcoming posture."
+  }
+}

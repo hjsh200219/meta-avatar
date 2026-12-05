@@ -1,0 +1,24 @@
+{
+  "_note": "~/.config/meta-avatar/people.json 으로 복사해 고친다. 플러그인 people.json(default)과 합쳐지고 같은 키면 이쪽이 이긴다. 실존 인물은 본인 동의를 받은 뒤에만 넣는다.",
+  "default": {
+    "name": "기본 진행자(내 계정 합성 인물)",
+    "aliases": ["기본"],
+    "fish_voice": "<Fish reference_id>",
+    "heygen_avatar": "<내 계정 look id>",
+    "restyle_base": "<내 계정 look id — 복장을 바꿀 기준>",
+    "looks": ["<정면 세로 look id>"],
+    "engine": "heygen-avatar-6",
+    "aspect": "9:16",
+    "consent": "합성 인물(실존 인물 아님)"
+  },
+  "예시 인물": {
+    "aliases": ["예시 원장"],
+    "fish_voice": "<본인 목소리 클론 reference_id>",
+    "heygen_avatar": null,
+    "fallback_avatar": "<본인 아바타가 없을 때 대역 공개 look id>",
+    "engine": "heygen-avatar-6",
+    "aspect": "9:16",
+    "portrait": false,
+    "consent": "목소리 복제 동의 YYYY-MM-DD(확인 경로) · 얼굴 동의 미확인"
+  }
+}

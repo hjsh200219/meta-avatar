@@ -1,0 +1,12 @@
+{
+  "name": "meta-avatar",
+  "description": "HeyGen 아바타 + Fish Audio 목소리 한국어 쇼츠 플러그인",
+  "owner": { "name": "hjsh200219" },
+  "plugins": [
+    {
+      "name": "meta-avatar",
+      "source": "./",
+      "description": "원고 → 인물의 목소리·아바타 쇼츠(복장·제스처·립싱크 검사)"
+    }
+  ]
+}

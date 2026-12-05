@@ -1,0 +1,21 @@
+{
+  "default": {
+    "name": "기본 진행자(20대 여성)",
+    "aliases": [
+      "기본",
+      "샘플"
+    ],
+    "fish_voice": "4e118bfbb83e401c84699c09b5f08257",
+    "fish_voice_name": "20대 여자_나긋나긋 쇼츠 (Fish 공개 보이스)",
+    "heygen_avatar": "532cf8716d8f4ad69c7911b50eeff916",
+    "heygen_avatar_name": "Casey L1 Front Portrait (HeyGen 공개)",
+    "engine": "heygen-avatar-6",
+    "aspect": "9:16",
+    "consent": "공개 보이스·공개 아바타",
+    "note": "2026-12-05 비교: Casey Avatar 6 + 문장 쉼 0.45초가 쉼 구간 입 닫힘이 가장 나았다",
+    "looks": [
+      "532cf8716d8f4ad69c7911b50eeff916"
+    ],
+    "looks_name": "Casey L1 Front Portrait — 정면만(측면은 입을 못 맞춘다, 2026-12-05 실측)"
+  }
+}

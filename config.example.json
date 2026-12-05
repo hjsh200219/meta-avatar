@@ -1,0 +1,8 @@
+{
+  "_note": "~/.config/meta-avatar/config.json (또는 $META_AVATAR_HOME/config.json) 로 복사해 고친다. 키 값은 여기 적지 않고 env_file 에 둔다.",
+  "output_audio_dir": "~/meta-avatar-output/audio",
+  "output_video_dir": "~/meta-avatar-output/video",
+  "require_mount": null,
+  "env_file": "~/.config/meta-avatar/.env",
+  "telegram": { "env_file": "~/.config/meta-avatar/.env", "chat_id": "<내 텔레그램 chat id>" }
+}

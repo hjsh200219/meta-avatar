@@ -1,0 +1,64 @@
+{
+  "_note": "원고 → 직업(Jev choice) → 그 직업의 복장(Jev choice). 전형적인 제복 대신 최근 한국 출근룩 흐름을 반영한다(2026-12-05 사용자 「너무 전형적이지 않고 최근 한국 복식 또는 트렌드에 따라서」). 근거: 2026 국내 매체 — 회사원코어·클래식 오피스 복귀(W Korea 2026-08·09), '뉴 오피스 코어' 정장+운동화(디지털데일리 2026-01), 오버사이즈 블레이저·셋업·티셔츠+블랙 슈트·시스루 니트·가디건(W·Allure 2026-06·07), 오피스 사이렌 피로(Vogue Korea), 포엣 코어·뿔테(GQ Korea 2026), 비비드 원색 복귀(Vogue Korea 2026 봄), 의료복 저채도·슬림핏(해외 유니폼 업체 2026 전망 — 국내 자료 없음). 계절·트렌드가 바뀌면 이 목록만 고친다. prompt 는 HeyGen 영어 지시(얼굴은 기준 아바타가 유지).",
+  "professions": {
+    "medical": {
+      "ko": "의사·한의사·치과의사·약사·간호사 등 의료인. 진료·시술·약·건강·피부·질환을 전문가로서 설명하는 원고",
+      "outfits": {
+        "medical_knit": {"ko": "따뜻하고 친근한 상담 톤 — 흰 가운 대신 크림 니트 위에 짧은 흰 가운", "prompt": "Wearing a cropped white doctor's coat open over a fine-gauge cream knit top, minimal silver name badge without text, bright modern Seoul clinic consultation room with light wood and soft daylight behind, upper body, facing the camera, mouth closed"},
+        "medical_scrub": {"ko": "시술·수술·전문 처치 설명 — 저채도 세이지 그린 슬림핏 스크럽", "prompt": "Wearing a slim-fit sage green medical scrub top with a thin white long-sleeve tee underneath, clean minimal treatment room with soft white light behind, upper body, facing the camera, mouth closed"},
+        "medical_blazer": {"ko": "원장 인사·병원 소개·신뢰 강조 — 네이비 테일러드 재킷과 흰 셔츠(가운 없이)", "prompt": "Wearing a tailored navy blazer over a crisp white open-collar shirt, calm upscale clinic lobby with warm wood and plants behind, upper body, facing the camera, mouth closed"}
+      }
+    },
+    "law_finance": {
+      "ko": "변호사·세무사·회계사·노무사·금융·투자·보험·컨설턴트. 법·세금·돈·계약·제도를 설명하는 원고",
+      "outfits": {
+        "office_core": {"ko": "정석 신뢰 — 차콜 셋업 정장에 흰 셔츠(회사원코어)", "prompt": "Wearing a charcoal grey tailored suit set with a crisp white shirt, no tie, modern Seoul office with glass walls and city view softly blurred behind, upper body, facing the camera, mouth closed"},
+        "tee_suit": {"ko": "젊고 편한 전문가 — 블랙 슈트 재킷 안에 흰 티셔츠", "prompt": "Wearing a black single-breasted suit jacket over a plain white crew-neck t-shirt, minimal bright office meeting room behind, upper body, facing the camera, mouth closed"},
+        "trench_layer": {"ko": "차분한 계절감 — 베이지 트렌치 재킷과 연한 셔츠", "prompt": "Wearing a beige structured trench-style jacket over a pale blue shirt, quiet office library corner with bookshelves softly blurred behind, upper body, facing the camera, mouth closed"}
+      }
+    },
+    "tech_startup": {
+      "ko": "개발자·스타트업 대표·기획자·마케터·AI·IT 서비스·앱 소개. 제품·기술·서비스·업무 도구를 설명하는 원고",
+      "outfits": {
+        "new_office_core": {"ko": "뉴 오피스 코어 — 오버사이즈 블레이저에 반팔 티", "prompt": "Wearing an oversized light grey blazer over a black t-shirt, airy Seoul startup office with plants and large windows softly blurred behind, upper body, facing the camera, mouth closed"},
+        "knit_cardigan": {"ko": "부드러운 서비스 소개 — 시스루 니트 또는 얇은 가디건 레이어드", "prompt": "Wearing a thin oatmeal cardigan layered over a white tee, cozy modern co-working space with warm lights behind, upper body, facing the camera, mouth closed"},
+        "poet_core": {"ko": "지적인 해설 — 포엣 코어(뿔테 안경·니트 베스트)", "prompt": "Wearing tortoiseshell glasses and a brown knit vest over a light blue shirt, calm studio with bookshelves softly blurred behind, upper body, facing the camera, mouth closed"}
+      }
+    },
+    "education": {
+      "ko": "강사·교사·교수·튜터·시험·공부법·자격증·지식 해설 원고",
+      "outfits": {
+        "preppy": {"ko": "프레피 — 니트 카디건과 셔츠 칼라", "prompt": "Wearing a navy knit cardigan over a white collared shirt, bright lecture studio with a softly blurred whiteboard behind, upper body, facing the camera, mouth closed"},
+        "vivid_point": {"ko": "밝은 강의 톤 — 무채색 셋업에 비비드 블루 이너 포인트", "prompt": "Wearing a light grey setup jacket over a vivid cobalt blue knit top, clean bright studio backdrop, upper body, facing the camera, mouth closed"}
+      }
+    },
+    "food_chef": {
+      "ko": "셰프·요리사·요리 크리에이터·식당 대표·레시피·식재료 설명 원고",
+      "outfits": {
+        "chef_apron": {"ko": "모던 셰프 — 흰 조리복 대신 차콜 린넨 앞치마와 흰 티", "prompt": "Wearing a charcoal linen work apron over a plain white t-shirt, bright minimal Seoul kitchen with wooden shelves behind, upper body, facing the camera, mouth closed"},
+        "chef_jacket": {"ko": "전문 주방 — 슬림 블랙 셰프 재킷", "prompt": "Wearing a slim black chef jacket, professional stainless steel kitchen softly blurred behind, upper body, facing the camera, mouth closed"}
+      }
+    },
+    "beauty_lifestyle": {
+      "ko": "뷰티·패션·인테리어·여행·라이프스타일 크리에이터·제품 리뷰 원고",
+      "outfits": {
+        "soft_knit": {"ko": "부드러운 리뷰 톤 — 크림 니트와 작은 골드 액세서리", "prompt": "Wearing a soft cream ribbed knit top with small gold earrings, sunny minimal living room with a vase of flowers softly blurred behind, upper body, facing the camera, mouth closed"},
+        "vivid_trend": {"ko": "트렌디 — 비비드 레드 니트 포인트", "prompt": "Wearing a vivid red fine-knit top, bright white minimal studio backdrop, upper body, facing the camera, mouth closed"}
+      }
+    },
+    "fitness": {
+      "ko": "트레이너·운동·다이어트·스포츠·재활·자세 교정 원고",
+      "outfits": {
+        "athleisure": {"ko": "애슬레저 — 하프집 운동 상의", "prompt": "Wearing a fitted grey half-zip athletic top, bright modern gym with blurred equipment behind, upper body, facing the camera, mouth closed"},
+        "studio_wear": {"ko": "필라테스·요가 — 톤온톤 크롭 운동복과 오버셔츠", "prompt": "Wearing a sage green athletic top with an open light overshirt, calm bright pilates studio behind, upper body, facing the camera, mouth closed"}
+      }
+    },
+    "general": {
+      "ko": "일반 정보·안내·소개·제품 홍보·공지 등 위 직업으로 특정되지 않는 원고",
+      "outfits": {
+        "clean_office": {"ko": "단정한 회사원코어 — 연한 셔츠와 슬랙스", "prompt": "Wearing a light blue oxford shirt with sleeves slightly rolled, bright minimal office backdrop softly blurred, upper body, facing the camera, mouth closed"},
+        "smart_casual": {"ko": "편안한 안내 — 베이지 니트 가디건과 흰 티", "prompt": "Wearing a beige knit cardigan over a white t-shirt, warm neutral studio backdrop, upper body, facing the camera, mouth closed"}
+      }
+    }
+  }
+}
