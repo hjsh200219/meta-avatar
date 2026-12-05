@@ -526,6 +526,68 @@ def lipsync(mode, *args):
     return r.stdout
 
 
+def silence_ranges(log, total, pad=0.04, min_len=0.15):
+    """ffmpeg silencedetect 출력 → 무음 구간 [(시작, 끝)]. 양끝을 pad 만큼 안쪽으로 줄이고 짧은 것은 버린다."""
+    out, start = [], None
+    for line in log.splitlines():
+        m_ = re.search(r"silence_start: ([\d.]+)", line)
+        if m_:
+            start = float(m_.group(1))
+        m_ = re.search(r"silence_end: ([\d.]+)", line)
+        if m_ and start is not None:
+            a, b = round(start + pad, 2), round(float(m_.group(1)) - pad, 2)
+            if b - a >= min_len:
+                out.append((a, b))
+            start = None
+    if start is not None and total - (start + pad) >= min_len:
+        out.append((round(start + pad, 2), round(total, 2)))
+    return out
+
+
+def splice_silence(relip, original, out):
+    """말하는 구간은 보정본, 소리가 없는 구간(0.25초 이상)은 원본 프레임 — LatentSync 는 무음에서 입을 살짝 연다
+    (12-05 실측: 무음 프레임 입 닫힘 원본 67% → 보정 44~54%, 설정과 무관). 소리는 원본 트랙."""
+    total = duration(original)
+    log = subprocess.run(["ffmpeg", "-hide_banner", "-i", original, "-af", "silencedetect=n=-40dB:d=0.25", "-f", "null", "-"],
+                         capture_output=True, text=True).stderr
+    quiet = silence_ranges(log, total)
+    if quiet:
+        en = "+".join(f"between(t,{a:.2f},{b:.2f})" for a, b in quiet)
+        run(["ffmpeg", "-v", "error", "-y", "-i", relip, "-i", original, "-filter_complex",
+             f"[0:v][1:v]overlay=0:0:enable='{en}'[v]", "-map", "[v]", "-map", "1:a", "-c:v", "libx264", "-crf", "18",
+             "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest", out])
+    else:
+        run(["ffmpeg", "-v", "error", "-y", "-i", relip, "-i", original, "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+             "-c:a", "copy", "-shortest", out])
+    return quiet
+
+
+def relipsync(cfg, video, work):
+    """LatentSync(로컬)로 입 모양만 다시 맞춘다 — HeyGen 은 한국어 ㅁ·ㅂ·ㅍ 입술 닫힘이 약하다(12-05 실측 4/11 → 9/11).
+    입력 음성은 영상 자신의 트랙(장면 방식은 장면마다 약 25ms 잘려 있다). LatentSync 는 16kHz 모노를 붙이므로
+    결과에서 화면만 쓰고 소리는 원래 트랙을 다시 붙인다. 설정: config.json latentsync {dir, steps, guidance}."""
+    ls = cfg.get("latentsync") or {}
+    d = os.path.expanduser(ls.get("dir", "~/.local/share/latentsync-src"))
+    py, repo = os.path.join(d, "pyenv", "bin", "python"), os.path.join(d, "repo")
+    ckpt = os.path.join(repo, "checkpoints", "latentsync_unet.pt")
+    if not (os.path.isfile(py) and os.path.isfile(ckpt)):
+        raise RuntimeError(f"LatentSync 가 설치돼 있지 않다({d}) — README 「립싱크 보정」 설치 절차")
+    wav = os.path.join(work, "_relip16k.wav")
+    run(["ffmpeg", "-v", "error", "-y", "-i", video, "-vn", "-ac", "1", "-ar", "16000", wav])
+    raw = video.replace(".mp4", "-relip-raw.mp4")
+    t0 = time.time()
+    subprocess.run([py, "-m", "scripts.inference", "--unet_config_path", "configs/unet/stage2.yaml",
+                    "--inference_ckpt_path", ckpt, "--inference_steps", str(ls.get("steps", 10)),
+                    "--guidance_scale", str(ls.get("guidance", 1.0)), "--video_path", video, "--audio_path", wav,
+                    "--video_out_path", raw], cwd=repo, check=True, capture_output=True,
+                   env={**os.environ, "PYTORCH_ENABLE_MPS_FALLBACK": "1"})
+    out = video.replace(".mp4", "-relip.mp4")
+    splice_silence(raw, video, out)
+    os.unlink(wav)
+    os.unlink(raw)
+    return out, round(time.time() - t0)
+
+
 def check_ranges(video, ranges):
     out = lipsync("check", video, *[f"{a:.2f}-{b:.2f}" for a, b in ranges])
     return json.loads(out.strip().splitlines()[-1]) if out else None
@@ -545,6 +607,9 @@ def word_times(audio, work):
 
 
 def main():
+    # 파일로 보낼 때도 단계 줄이 바로 보이게(진행 보고가 로그를 읽는다)
+    sys.stdout.reconfigure(line_buffering=True)
+    sys.stderr.reconfigure(line_buffering=True)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--script", required=True, help="원고 파일(한 줄 한 문장 또는 문단)")
     ap.add_argument("--topic", required=True, help="저장 폴더 이름에 쓸 영문 slug")
@@ -560,6 +625,8 @@ def main():
     ap.add_argument("--outfit", default="auto",
                     help="auto(기본, Jev 가 원고로 직업·복장을 고름) · none · outfits.json 의 복장 id 직접 지정")
     ap.add_argument("--gesture-only", help="(실험용) 제스처를 줄 장면 번호, 쉼표 구분 — 나머지 장면은 motion_prompt 없이")
+    ap.add_argument("--relipsync", choices=["none", "latentsync"],
+                    help="렌더 뒤 입 모양 보정(기본은 config.json relipsync, 없으면 none)")
     ap.add_argument("--telegram", metavar="설명", help="완성 영상과 입 모양 시트를 텔레그램으로 보낸다(설명 줄)")
     a = ap.parse_args()
 
@@ -689,6 +756,12 @@ def main():
             print(f"  구간{j + 1} {mark} · 검출 {r['detect']} · 말/쉼 {r['ratio']} · 상관 {r['corr']}"
                   f"{' · ' + r['reason'] if r['reason'] else ''}{' · 경고: ' + r['warn'] if r.get('warn') else ''}")
         job.update({"video_id": vid, "video": out, "video_sec": vdur, "lipsync": res})
+        relip = a.relipsync or cfg.get("relipsync", "none")
+        if relip == "latentsync" and not bad:
+            print("  립싱크 보정(LatentSync, 로컬) — 입 모양만 다시 맞춘다. 30초에 수십 분 걸린다")
+            out, secs = relipsync(cfg, out, adir)
+            job.update({"video_heygen": job["video"], "video": out, "relipsync": {"engine": "latentsync", "sec": secs}})
+            print(f"  보정본 {out} ({secs}초)")
 
         # 입 모양 시트 — ㅁ·ㅂ·ㅍ 시작과 문장 사이 쉼(사람이 보는 증거). 장면 방식은 장면마다 약 25ms 당겨짐을 보정.
         times = sheet_times(word_times(audio, adir), pauses)

@@ -149,6 +149,15 @@ class Outfits(unittest.TestCase):
             self.assertIsNone(m.cache_get(path, "base2", "medical_knit"))
 
 
+class SilenceRanges(unittest.TestCase):
+    def test_parse_and_shrink(self):
+        log = ("[silencedetect @ 0x1] silence_start: 1.10\n[silencedetect @ 0x1] silence_end: 1.60 | silence_duration: 0.50\n"
+               "[silencedetect @ 0x1] silence_start: 6.00\n[silencedetect @ 0x1] silence_end: 6.20 | silence_duration: 0.20\n"
+               "[silencedetect @ 0x1] silence_start: 9.00\n")
+        # 양끝 0.04초를 안쪽으로 줄이고, 줄인 뒤 0.15초 미만은 버린다. 끝나지 않은 마지막 무음은 영상 끝(10.0)까지
+        self.assertEqual(m.silence_ranges(log, 10.0), [(1.14, 1.56), (9.04, 10.0)])
+
+
 class GestureFile(unittest.TestCase):
     def test_shape(self):
         g = m.load_gestures()
