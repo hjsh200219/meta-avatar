@@ -1,5 +1,7 @@
 """meta_avatar.py 순수 함수 시험 — 문장 나누기·인물 찾기·받아쓰기 점수·정규화 연결."""
 import json
+import subprocess
+from unittest import mock
 import os
 import sys
 import tempfile
@@ -235,6 +237,69 @@ class FishModel(unittest.TestCase):
     def test_person_override_or_default(self):
         self.assertEqual(m.fish_model({"fish_model": "s3-pro"}), "s3-pro")
         self.assertEqual(m.fish_model({}), m.FISH_MODEL)
+
+
+class AstraReview(unittest.TestCase):
+    """2026-12-05 Astra 리뷰 지적 재현."""
+
+    def test_adjective_adnominal_not_final(self):  # 지적 9
+        self.assertEqual(m.phrase_final(["좋은", "방법을", "작은", "차이로", "찾습니다."]), [False] * 4 + [True])
+
+    def test_delay_in_seconds(self):  # 지적 2 — 원본 fps 와 무관하게 SyncNet 25fps 프레임을 초로
+        self.assertEqual(m.delay_filter(2), "tpad=start_duration=0.080:start_mode=clone")
+
+    def test_overlay_returns_to_original_after_relip_ends(self):  # 지적 7 — 실제 ffmpeg
+        d = tempfile.mkdtemp()
+        orig, relip, out = (os.path.join(d, n) for n in ("o.mp4", "r.mp4", "x.mp4"))
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=32x32:r=25:d=2", "-f", "lavfi",
+                        "-i", "anullsrc=r=44100:cl=mono", "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", orig], check=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=blue:s=32x32:r=25:d=1",
+                        "-c:v", "libx264", "-pix_fmt", "yuv420p", relip], check=True)
+        m.splice_bilabial(relip, orig, [(0.5, 1.8)], out)
+
+        def rgb(t):
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(t), "-i", out, "-frames:v", "1", "-vf", "scale=1:1",
+                                  "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+            return raw[0], raw[2]
+        r, b = rgb(0.7)
+        self.assertGreater(b, r)  # 창 안 · 보정본 있음 → 파랑
+        r, b = rgb(1.5)
+        self.assertGreater(r, b)  # 창 안이지만 보정본이 끝남 → 원본(빨강), 마지막 프레임 반복 아님
+
+    def test_word_times_failure_ignores_stale_file(self):  # 지적 4
+        d = tempfile.mkdtemp()
+        json.dump({"segments": [{"words": [{"word": "옛", "start": 0, "end": 1}]}]}, open(os.path.join(d, "_words.json"), "w"))
+        with mock.patch.object(m.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "boom")):
+            self.assertIsNone(m.word_times("x.mp3", d))
+
+    def test_measure_sync_timeout_falls_back(self):  # 지적 5
+        d = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d, "pyenv", "bin"))
+        os.makedirs(os.path.join(d, "repo", "checkpoints", "auxiliary"))
+        open(os.path.join(d, "pyenv", "bin", "python"), "w").close()
+        open(os.path.join(d, "repo", "checkpoints", "auxiliary", "syncnet_v2.model"), "w").close()
+        with mock.patch.object(m.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 1)):
+            self.assertEqual(m.measure_sync({"latentsync": {"dir": d}}, "v.mp4"), [])
+
+    def test_relip_skips_when_no_bilabial_or_no_transcript(self):  # 지적 3
+        for words, why in (([{"word": "안녕하세요.", "start": 0.0, "end": 0.7}], "입술소리 없음"), (None, "받아쓰기 실패")):
+            with mock.patch.object(m, "word_times", return_value=words), \
+                 mock.patch.object(m.subprocess, "run") as run_:
+                out, info = m.relipsync({}, "v.mp4", tempfile.mkdtemp())
+            self.assertEqual(out, "v.mp4")
+            self.assertIn(why, info["skipped"])
+            run_.assert_not_called()  # LatentSync 추론을 돌리지 않는다
+
+    def test_relip_failure_keeps_original(self):  # 지적 6
+        with mock.patch.object(m, "relipsync", side_effect=subprocess.CalledProcessError(1, "x")):
+            out, info = m.try_relip({}, "v.mp4", tempfile.mkdtemp())
+        self.assertEqual(out, "v.mp4")
+        self.assertIn("error", info)
+
+    def test_pause_mids_from_final_track(self):  # 지적 1 — 시트 쉼은 최종 영상 트랙의 무음 가운데
+        log = ("silence_start: 0.00\nsilence_end: 0.28\nsilence_start: 1.50\nsilence_end: 2.00\n"
+               "silence_start: 3.00\nsilence_end: 3.10\nsilence_start: 5.40\n")
+        self.assertEqual(m.pause_mids(log, 6.0), [1.75])  # 시작·끝 무음과 0.3초 미만은 뺀다
 
 
 class GestureFile(unittest.TestCase):

@@ -51,3 +51,20 @@ class SheetSummary(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Frontal(unittest.TestCase):  # Astra 지적 8 — 관문은 얼굴 검출이 아니라 정면
+    def pts(self, nose_x):
+        from types import SimpleNamespace as P
+        p = [P(x=0.5, y=0.5) for _ in range(300)]
+        p[33], p[263], p[1] = P(x=0.3, y=0.4), P(x=0.7, y=0.4), P(x=nose_x, y=0.5)
+        return p
+
+    def test_frontal_and_side(self):
+        self.assertTrue(lc.is_frontal(self.pts(0.5)))
+        self.assertFalse(lc.is_frontal(self.pts(0.35)))
+
+    def test_corr_warning_is_reference_only(self):
+        rms = speech_pattern()
+        r = lc.judge(np.full(200, 0.03), rms)
+        self.assertNotIn("따라가지 않음", r["warn"])

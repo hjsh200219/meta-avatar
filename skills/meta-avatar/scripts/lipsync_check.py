@@ -4,13 +4,13 @@
 
 방법: mediapipe FaceLandmarker 로 프레임마다 입술 안쪽(13·14) 간격을 얼굴 길이(10·152)로 나눠 입 벌림을 재고,
 음성 크기(RMS)와 0.2초 평활 뒤 비교한다.
-  - 얼굴 검출률 < 0.8  → 실패(측면·가림 — 입을 읽을 수 없고 HeyGen 도 입을 못 맞춘다)
-  - 말/쉼 입 벌림 비 < 1.1 → 실패(쉬는 동안 입을 더 벌리거나 비슷하다)
-  - 평활 상관 < 0.1 → 실패(입 움직임이 소리를 따라가지 않는다)
+  - 정면 얼굴 비율 < 0.8 → 실패(측면·가림 — 코가 두 눈 사이 가운데 40% 밖이면 정면 아님, 12-05 Astra 지적 뒤 검출→정면)
+  - 말/쉼 입 벌림 비 < 1.1 → 경고(쉬는 동안 입을 더 벌리거나 비슷하다)
+  - 평활 상관 < 0.1 → 경고(참고값 — 시차는 SyncNet 으로 따로 잰다, r 0.03~0.16 으로 약하다)
 합격선 근거(2026-12-05 실측, 전체 구간): 쉼 넣은 Casey A 1.20·0.15 / 쉼 없는 v1 1.40·0.21 / 정밀 립싱크 C 0.92·0.05(나빠 보임) /
 측면 섞인 제스처 판 검출 65%.
 
-관문은 얼굴 검출률(정면 여부)만이다. 말/쉼 비·상관은 장면마다 흔들리고 사용자가 거절한 판이 더 높게 나와(12-05 실측)
+관문은 정면 얼굴 비율만이다. 말/쉼 비·상관은 장면마다 흔들리고 사용자가 거절한 판이 더 높게 나와(12-05 실측)
 경고로만 남긴다. 사람이 보는 증거는 `sheet` 가 만드는 입 모양 시트(ㅁ·ㅂ·ㅍ 시작·문장 사이 쉼)다.
 
 실행: uv run --python 3.12 --with mediapipe --with numpy --with opencv-python-headless python -I lipsync_check.py
@@ -50,7 +50,13 @@ def size(path):
     return w, h
 
 
-def aperture(mp, lm, path, t0, t1):
+def is_frontal(p):
+    """코(1)가 두 눈 바깥쪽(33·263) 사이 가운데 40% 안에 있으면 정면."""
+    lo, hi = sorted((p[33].x, p[263].x))
+    return lo + (hi - lo) * 0.3 <= p[1].x <= lo + (hi - lo) * 0.7
+
+
+def aperture(mp, lm, path, t0, t1, frontal_only=False):
     w, h = size(path)
     W = 360 if w <= h else 640
     H = int(round(h * W / w / 2) * 2)  # 화면 비율을 지킨다(가로 영상을 세로로 줄이면 얼굴을 못 찾는다)
@@ -65,6 +71,9 @@ def aperture(mp, lm, path, t0, t1):
             out.append(np.nan)
             continue
         p = r.face_landmarks[0]
+        if frontal_only and not is_frontal(p):  # 관문은 얼굴 검출이 아니라 정면 비율(12-05 Astra 지적)
+            out.append(np.nan)
+            continue
         out.append(abs(p[14].y - p[13].y) / (abs(p[152].y - p[10].y) or 1))
     return np.array(out)
 
@@ -89,7 +98,7 @@ def judge(ap, rms):
     det = float(ok.mean()) if n else 0.0
     res = {"detect": round(det, 2), "ratio": None, "corr": None, "pass": False, "reason": "", "warn": ""}
     if det < MIN_DETECT:
-        res["reason"] = f"얼굴 검출 {det:.0%} — 측면·가림(정면 아바타로 바꾼다)"
+        res["reason"] = f"정면 얼굴 {det:.0%} — 측면·가림(정면 아바타로 바꾼다)"
         return res
     a, r = smooth(np.where(ok, ap, np.nanmean(ap))), smooth(rms)
     speech = r > 0.25 * np.percentile(r, 95)
@@ -100,7 +109,7 @@ def judge(ap, rms):
     if ratio is not None and ratio < MIN_RATIO:
         bad.append(f"쉬는 동안 입이 닫히지 않음(말/쉼 {ratio:.2f} < {MIN_RATIO})")
     if corr < MIN_CORR:
-        bad.append(f"입 움직임이 소리를 따라가지 않음(상관 {corr:.2f} < {MIN_CORR})")
+        bad.append(f"입 벌림–소리 상관 낮음(참고값 {corr:.2f} — 시차는 SyncNet 으로 따로 잰다)")
     res["pass"], res["warn"] = True, " · ".join(bad)  # 관문은 검출률뿐 — 나머지는 경고(12-05 판단 근거는 머리말)
     return res
 
@@ -168,8 +177,7 @@ def face(image):
     if not r.face_landmarks:
         return {"face": False, "reason": "얼굴 없음"}
     p = r.face_landmarks[0]
-    lo, hi = sorted((p[33].x, p[263].x))  # 두 눈 바깥쪽
-    frontal = lo + (hi - lo) * 0.3 <= p[1].x <= lo + (hi - lo) * 0.7
+    frontal = is_frontal(p)
     return {"face": bool(frontal), "reason": "" if frontal else "측면 얼굴"}
 
 
@@ -188,7 +196,7 @@ def main():
     out = []
     for seg in segs:
         t0, t1 = map(float, seg.split("-"))
-        r = judge(aperture(mp, lm, path, t0, t1), loudness(path, t0, t1))
+        r = judge(aperture(mp, lm, path, t0, t1, frontal_only=True), loudness(path, t0, t1))
         r["range"] = [t0, t1]
         out.append(r)
     print(json.dumps(out, ensure_ascii=False))

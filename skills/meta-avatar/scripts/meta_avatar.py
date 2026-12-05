@@ -18,6 +18,7 @@ import difflib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -352,7 +353,10 @@ def make_audio(sentences, voice, key, adir, gap, check, rhythm=(SLOW, MICRO_PAUS
 PHRASE_ENDS = ("은", "는", "지만", "는데", "하면", "으면", "다면", "되면", "보면", "라면",
                "었고", "았고", "였고", "했고", "되고", "있고", "없고", "에서",
                "이도", "에도", "서도", "로도", "하며", "으며", "이며")
-ADNOMINAL = ("있는", "없는", "하는", "되는", "않는", "맞는", "보는", "쓰는", "주는", "받는", "가는", "오는", "드는", "나는")  # 꾸미는 말 — 뒤 명사와 붙여 읽는다
+ADNOMINAL = ("있는", "없는", "하는", "되는", "않는", "맞는", "보는", "쓰는", "주는", "받는", "가는", "오는", "드는", "나는",
+             # 형용사 관형형 「-은」(12-05 Astra 지적: 「좋은, 방법을」으로 끊었다)
+             "좋은", "작은", "많은", "적은", "같은", "높은", "낮은", "넓은", "좁은", "짧은", "얇은", "깊은", "밝은", "젊은",
+             "늦은", "맑은", "옅은", "굵은", "괜찮은", "싫은", "나은", "검은", "붉은", "알맞은")  # 꾸미는 말 — 뒤 명사와 붙여 읽는다
 
 
 def _connective_seo(core):
@@ -653,42 +657,29 @@ def bilabial_windows(words, pre=0.08, post=0.10, merge=0.1):
     return [(round(a, 2), round(b, 2)) for a, b in out]
 
 
-def splice_bilabial(relip, original, words, out):
-    """원본(HeyGen) 화면을 바탕으로, 입술을 닫아야 하는 짧은 창에서만 보정본 화면을 쓴다. 소리는 원본 트랙.
+def splice_bilabial(relip, original, win, out):
+    """원본(HeyGen) 화면을 바탕으로, 입술을 닫아야 하는 짧은 창 win 에서만 보정본 화면을 쓴다. 소리는 원본 트랙.
     LatentSync 는 ㅁ·ㅂ·ㅍ 입술 닫힘은 잘 맞추지만 말하는 내내 입을 덜 벌리고 무음에서 입을 연다(12-05 실측:
-    모음 평균 벌림 원본 0.045 → 보정 0.029, 실제 앵커 0.056). 창만 쓰면 닫힘은 그대로(8/11) 벌림 0.041."""
-    win = bilabial_windows(words)
-    if not win:
-        return splice_silence(relip, original, out)
+    모음 평균 벌림 원본 0.045 → 보정 0.029, 실제 앵커 0.056). 창만 쓰면 닫힘은 그대로(8/11) 벌림 0.041.
+    보정본이 원본보다 짧으면 끝난 뒤에는 원본으로 돌아간다(마지막 프레임 반복 금지 — 12-05 Astra 지적)."""
     en = "+".join(f"between(t,{a:.2f},{b:.2f})" for a, b in win)
     run(["ffmpeg", "-v", "error", "-y", "-i", original, "-i", relip, "-filter_complex",
-         f"[0:v][1:v]overlay=0:0:enable='{en}'[v]", "-map", "[v]", "-map", "0:a", "-c:v", "libx264", "-crf", "18",
-         "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest", out])
+         f"[0:v][1:v]overlay=0:0:eof_action=pass:repeatlast=0:enable='{en}'[v]", "-map", "[v]", "-map", "0:a?",
+         "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy", out])
     return win
-
-
-def splice_silence(relip, original, out):
-    """말하는 구간은 보정본, 소리가 없는 구간(0.25초 이상)은 원본 프레임 — LatentSync 는 무음에서 입을 살짝 연다
-    (12-05 실측: 무음 프레임 입 닫힘 원본 67% → 보정 44~54%, 설정과 무관). 소리는 원본 트랙."""
-    total = duration(original)
-    log = subprocess.run(["ffmpeg", "-hide_banner", "-i", original, "-af", "silencedetect=n=-40dB:d=0.25", "-f", "null", "-"],
-                         capture_output=True, text=True).stderr
-    quiet = silence_ranges(log, total)
-    if quiet:
-        en = "+".join(f"between(t,{a:.2f},{b:.2f})" for a, b in quiet)
-        run(["ffmpeg", "-v", "error", "-y", "-i", relip, "-i", original, "-filter_complex",
-             f"[0:v][1:v]overlay=0:0:enable='{en}'[v]", "-map", "[v]", "-map", "1:a", "-c:v", "libx264", "-crf", "18",
-             "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest", out])
-    else:
-        run(["ffmpeg", "-v", "error", "-y", "-i", relip, "-i", original, "-map", "0:v", "-map", "1:a", "-c:v", "copy",
-             "-c:a", "copy", "-shortest", out])
-    return quiet
 
 
 def relipsync(cfg, video, work):
     """LatentSync(로컬)로 ㅁ·ㅂ·ㅍ 입 모양만 다시 맞춘다 — HeyGen 은 한국어 ㅁ·ㅂ·ㅍ 입술 닫힘이 약하다(12-05 실측 4/11 → 9/11).
-    입력 음성은 영상 자신의 트랙(장면 방식은 장면마다 약 25ms 잘려 있다). LatentSync 는 16kHz 모노를 붙이므로
-    결과에서 화면만 쓰고 소리는 원래 트랙을 다시 붙인다. 설정: config.json latentsync {dir, steps, guidance}."""
+    창은 추론 전에 영상 자신의 트랙으로 잰다 — 받아쓰기 실패·입술소리 없음이면 추론하지 않고 원본을 둔다.
+    LatentSync 는 16kHz 모노를 붙이므로 결과에서 화면만 쓴다. 설정: config.json latentsync {dir, steps, guidance}.
+    (영상, 기록) 반환."""
+    words = word_times(video, work)
+    if words is None:
+        return video, {"skipped": "받아쓰기 실패 — 창을 잴 수 없어 보정 없이 원본"}
+    win = bilabial_windows(words)
+    if not win:
+        return video, {"skipped": "입술소리 없음 — 보정할 창이 없어 원본"}
     ls = cfg.get("latentsync") or {}
     d = os.path.expanduser(ls.get("dir", "~/.local/share/latentsync-src"))
     py, repo = os.path.join(d, "pyenv", "bin", "python"), os.path.join(d, "repo")
@@ -699,16 +690,35 @@ def relipsync(cfg, video, work):
     run(["ffmpeg", "-v", "error", "-y", "-i", video, "-vn", "-ac", "1", "-ar", "16000", wav])
     raw = video.replace(".mp4", "-relip-raw.mp4")
     t0 = time.time()
-    subprocess.run([py, "-m", "scripts.inference", "--unet_config_path", "configs/unet/stage2.yaml",
-                    "--inference_ckpt_path", ckpt, "--inference_steps", str(ls.get("steps", 10)),
-                    "--guidance_scale", str(ls.get("guidance", 1.0)), "--video_path", video, "--audio_path", wav,
-                    "--video_out_path", raw], cwd=repo, check=True, capture_output=True,
-                   env={**os.environ, "PYTORCH_ENABLE_MPS_FALLBACK": "1"})
-    out = video.replace(".mp4", "-relip.mp4")
-    splice_bilabial(raw, video, word_times(video, work), out)  # 영상 자신의 트랙으로 시각을 잰다(장면 잘림 반영)
-    os.unlink(wav)
-    os.unlink(raw)
-    return out, round(time.time() - t0)
+    try:
+        subprocess.run([py, "-m", "scripts.inference", "--unet_config_path", "configs/unet/stage2.yaml",
+                        "--inference_ckpt_path", ckpt, "--inference_steps", str(ls.get("steps", 10)),
+                        "--guidance_scale", str(ls.get("guidance", 1.0)), "--video_path", video, "--audio_path", wav,
+                        "--video_out_path", raw], cwd=repo, check=True, capture_output=True,
+                       env={**os.environ, "PYTORCH_ENABLE_MPS_FALLBACK": "1"})
+        out = video.replace(".mp4", "-relip.mp4")
+        splice_bilabial(raw, video, win, out)
+    finally:
+        for f in (wav, raw):
+            if os.path.isfile(f):
+                os.unlink(f)
+    return out, {"engine": "latentsync", "sec": round(time.time() - t0), "windows": len(win)}
+
+
+def try_relip(cfg, video, work):
+    """보정이 실패해도(프로세스 종료·메모리 부족·미설치) 원본으로 계속 간다 — 실패 이유를 기록에 남긴다."""
+    try:
+        return relipsync(cfg, video, work)
+    except (subprocess.CalledProcessError, RuntimeError, OSError) as e:
+        tail = (getattr(e, "stderr", b"") or b"")[-300:]
+        tail = tail.decode("utf-8", "replace") if isinstance(tail, bytes) else str(tail)
+        return video, {"error": f"{type(e).__name__}: {e} {tail}".strip()}
+
+
+def pause_mids(log, total, min_len=0.3):
+    """최종 영상 트랙의 silencedetect 출력 → 문장 사이 쉼 가운데 시각(시작·끝 무음과 min_len 미만은 뺀다)."""
+    return [round((a + b) / 2, 2) for a, b in silence_ranges(log, total, pad=0, min_len=min_len)
+            if a > 0.05 and b < total - 0.05]
 
 
 SYNCNET = os.path.join(os.path.dirname(os.path.abspath(__file__)), "syncnet_offset.py")
@@ -732,17 +742,24 @@ def measure_sync(cfg, video):
     if not (os.path.isfile(py) and os.path.isfile(os.path.join(repo, "checkpoints", "auxiliary", "syncnet_v2.model"))):
         print("  [싱크] SyncNet 가중치가 없어 기본값을 쓴다 — README 「립싱크 보정」 설치 절차", file=sys.stderr)
         return []
-    r = subprocess.run([py, SYNCNET, video], cwd=repo, capture_output=True, text=True, timeout=1800)
     try:
+        r = subprocess.run([py, SYNCNET, video], cwd=repo, capture_output=True, text=True, timeout=1800)
+        if r.returncode:
+            raise RuntimeError(r.stderr.strip()[-300:])
         return [tuple(x) for x in json.loads(r.stdout.strip().splitlines()[-1])]
-    except (ValueError, IndexError):
-        print(f"  [싱크] SyncNet 실패: {r.stderr.strip()[-300:]}", file=sys.stderr)
+    except (subprocess.TimeoutExpired, OSError, RuntimeError, ValueError, IndexError) as e:
+        print(f"  [싱크] SyncNet 실패 — 기본값을 쓴다: {type(e).__name__} {e}", file=sys.stderr)
         return []
 
 
+def delay_filter(frames, fps=25):
+    """SyncNet 프레임(25fps)을 초로 바꾼 tpad — 원본 fps 가 25 가 아니어도 같은 시간만큼 늦춘다(12-05 Astra 지적)."""
+    return f"tpad=start_duration={frames / fps:.3f}:start_mode=clone"
+
+
 def delay_video(video, frames, out):
-    """화면만 frames 프레임 늦춘다(첫 프레임 복제). 소리는 그대로, 길이는 소리 길이에 맞춘다."""
-    run(["ffmpeg", "-v", "error", "-y", "-i", video, "-vf", f"tpad=start={frames}:start_mode=clone", "-map", "0:v",
+    """화면만 SyncNet frames(25fps) 만큼 늦춘다(첫 프레임 복제). 소리는 그대로, 길이는 소리 길이에 맞춘다."""
+    run(["ffmpeg", "-v", "error", "-y", "-i", video, "-vf", delay_filter(frames), "-map", "0:v",
          "-map", "0:a", "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy",
          "-shortest", out])
     return out
@@ -768,16 +785,22 @@ def check_ranges(video, ranges):
 
 
 def word_times(audio, work):
-    """음성의 단어 시작 시각(mlx_whisper 단어 타임스탬프) — 입 모양 시트용."""
-    subprocess.run(["mlx_whisper", audio, "--model", "mlx-community/whisper-large-v3-turbo", "--language", "ko",
-                    "--word-timestamps", "True", "--output-format", "json", "--output-dir", work,
-                    "--output-name", "_words"], capture_output=True)
-    p = os.path.join(work, "_words.json")
-    if not os.path.isfile(p):
-        return []
-    words = [w for seg in json.load(open(p, encoding="utf-8")).get("segments", []) for w in seg.get("words", [])]
-    os.unlink(p)
-    return words
+    """단어 시각(mlx_whisper 단어 타임스탬프). 실패하면 None, 말이 없으면 [] — 둘을 구분한다.
+    호출마다 고유 폴더에 써서 이전 실행이 남긴 파일을 읽지 않는다(12-05 Astra 지적)."""
+    d = tempfile.mkdtemp(prefix="_words-", dir=work)
+    try:
+        r = subprocess.run(["mlx_whisper", audio, "--model", "mlx-community/whisper-large-v3-turbo", "--language", "ko",
+                            "--word-timestamps", "True", "--output-format", "json", "--output-dir", d,
+                            "--output-name", "w"], capture_output=True)
+        p = os.path.join(d, "w.json")
+        if r.returncode or not os.path.isfile(p):
+            return None
+        segs = json.load(open(p, encoding="utf-8")).get("segments", [])
+        return [w for seg in segs for w in seg.get("words", []) if "start" in w and "end" in w]
+    except (OSError, ValueError):
+        return None
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
 
 
 def main():
@@ -841,11 +864,6 @@ def main():
     print(f"음성 {dur:.1f}초 → {audio}")
     for r in weak:
         print(f"[확인 필요] {r['i']:02d} 점수 {r['score']} — 원고 「{r['tts']}」 / 받아쓰기 「{r['heard']}」", file=sys.stderr)
-    pauses, t = [], LEAD  # 문장 사이 쉼 가운데(음성 기준 시각)
-    for r in report[:-1]:
-        t += r["sec"]
-        pauses.append(t + a.gap / 2)
-        t += a.gap
     status = 1 if weak else 0
 
     if not a.audio_only:
@@ -940,14 +958,24 @@ def main():
         relip = a.relipsync or cfg.get("relipsync", "none")
         if relip == "latentsync" and not bad:
             print("  립싱크 보정(LatentSync, 로컬) — 입 모양만 다시 맞춘다. 30초에 수십 분 걸린다")
-            out, secs = relipsync(cfg, out, adir)
-            job.update({"video_heygen": job["video"], "video": out, "relipsync": {"engine": "latentsync", "sec": secs}})
-            print(f"  보정본 {out} ({secs}초)")
+            job["relipsync"] = "진행 중"
+            json.dump(job, open(os.path.join(vdir, "job.json"), "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+            new, info = try_relip(cfg, out, adir)
+            job.update({"video_heygen": out, "video": new, "relipsync": info})
+            if new != out:
+                print(f"  보정본 {new} ({info['sec']}초 · 창 {info['windows']}개)")
+            else:
+                print(f"  보정 건너뜀 — {info.get('skipped') or info.get('error')}", file=sys.stderr)
+            out = new
 
-        # 입 모양 시트 — ㅁ·ㅂ·ㅍ 시작과 문장 사이 쉼(사람이 보는 증거). 장면 방식은 장면마다 약 25ms 당겨짐을 보정.
-        times = sheet_times(word_times(audio, adir), pauses)
-        if gestures_on:
-            times = [(max(0.0, tm - 0.025 * sum(1 for s0, _ in ranges[1:] if s0 <= tm)), k) for tm, k in times]
+        # 입 모양 시트 — ㅁ·ㅂ·ㅍ 시작과 문장 사이 쉼(사람이 보는 증거). 시각은 최종 영상 자체 트랙에서 잰다
+        # (원래 음성 시각 + 장면 보정은 0.04초 어긋나 닫힘이 8/11 ↔ 10/11 로 갈렸다 — 12-05 실측·Astra 지적).
+        slog = subprocess.run(["ffmpeg", "-hide_banner", "-i", out, "-af", "silencedetect=n=-40dB:d=0.3", "-f", "null", "-"],
+                              capture_output=True, text=True).stderr
+        fw = word_times(out, adir)
+        if fw is None:
+            print("  [시트] 최종 영상 받아쓰기 실패 — 쉼만 찍는다", file=sys.stderr)
+        times = sheet_times(fw or [], pause_mids(slog, duration(out)))
         sheet = os.path.join(vdir, "lipsync-sheet.jpg")
         so = lipsync("sheet", out, sheet, *[f"{k}:{tm:.2f}" for tm, k in times])
         summary = json.loads(so.strip().splitlines()[-1]) if so else None
