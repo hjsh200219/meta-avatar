@@ -629,6 +629,57 @@ def relipsync(cfg, video, work):
     return out, round(time.time() - t0)
 
 
+SYNCNET = os.path.join(os.path.dirname(os.path.abspath(__file__)), "syncnet_offset.py")
+
+
+def sync_delay(measures, default=2, min_conf=3.0, cap=5):
+    """SyncNet [(offset, conf)] → 영상을 늦출 프레임 수와 근거. offset 음수 = 입이 소리보다 먼저.
+    HeyGen 은 엔진·방식과 무관하게 -1~-3 프레임(12-05 실측 6편, 실제 앵커는 +1) — 잴 수 없으면 기본 2."""
+    ok = sorted(o for o, c in measures if c >= min_conf)
+    if not ok:
+        return default, "기본값"
+    med = ok[len(ok) // 2] if len(ok) % 2 else (ok[len(ok) // 2 - 1] + ok[len(ok) // 2]) / 2
+    return max(0, min(cap, int(round(-med)))), "SyncNet"
+
+
+def measure_sync(cfg, video):
+    """LatentSync 환경의 SyncNet 으로 시차를 잰다. 환경·가중치가 없거나 실패하면 [] (호출부가 기본값을 쓴다)."""
+    ls = cfg.get("latentsync") or {}
+    d = os.path.expanduser(ls.get("dir", "~/.local/share/latentsync-src"))
+    py, repo = os.path.join(d, "pyenv", "bin", "python"), os.path.join(d, "repo")
+    if not (os.path.isfile(py) and os.path.isfile(os.path.join(repo, "checkpoints", "auxiliary", "syncnet_v2.model"))):
+        print("  [싱크] SyncNet 가중치가 없어 기본값을 쓴다 — README 「립싱크 보정」 설치 절차", file=sys.stderr)
+        return []
+    r = subprocess.run([py, SYNCNET, video], cwd=repo, capture_output=True, text=True, timeout=1800)
+    try:
+        return [tuple(x) for x in json.loads(r.stdout.strip().splitlines()[-1])]
+    except (ValueError, IndexError):
+        print(f"  [싱크] SyncNet 실패: {r.stderr.strip()[-300:]}", file=sys.stderr)
+        return []
+
+
+def delay_video(video, frames, out):
+    """화면만 frames 프레임 늦춘다(첫 프레임 복제). 소리는 그대로, 길이는 소리 길이에 맞춘다."""
+    run(["ffmpeg", "-v", "error", "-y", "-i", video, "-vf", f"tpad=start={frames}:start_mode=clone", "-map", "0:v",
+         "-map", "0:a", "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy",
+         "-shortest", out])
+    return out
+
+
+def av_sync(cfg, video, ranges):
+    """HeyGen 렌더의 입–소리 시차를 재서 화면을 늦춘다. (영상, 장면 구간, 기록) 반환."""
+    measures = measure_sync(cfg, video)
+    n, how = sync_delay(measures)
+    info = {"delay_frames": n, "basis": how, "syncnet": measures}
+    if not n:
+        return video, ranges, info
+    out = delay_video(video, n, video.replace(".mp4", "-sync.mp4"))
+    d, total = n / 25, duration(out)
+    ranges = [(min(a + d, total) if a else 0.0, min(b + d, total)) for a, b in ranges]
+    ranges[-1] = (ranges[-1][0], total)
+    return out, ranges, info
+
+
 def check_ranges(video, ranges):
     out = lipsync("check", video, *[f"{a:.2f}-{b:.2f}" for a, b in ranges])
     return json.loads(out.strip().splitlines()[-1]) if out else None
@@ -773,6 +824,10 @@ def main():
             edges[-1] = vdur
             ranges = [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)]
         print(f"영상 {vdur:.1f}초 → {out}")
+        # HeyGen 은 입이 소리보다 40~120ms 먼저 움직인다(12-05 SyncNet 실측) — 화면을 늦춰 맞춘다
+        out, ranges, job["av_sync"] = av_sync(cfg, out, ranges)
+        print(f"  싱크 보정 — 화면 {job['av_sync']['delay_frames']}프레임 늦춤({job['av_sync']['basis']} "
+              f"{job['av_sync']['syncnet']})")
 
         # [3/4] 립싱크 관문 — 건너뛸 수 없다(2026-12-05 사용자 「립싱크를 확인하는 과정을 꼭 고치도록」)
         print("[3/4] 립싱크 검사 — 장면마다 정면 얼굴(검출률 80% 이상)이 관문, 입 벌림 비·상관은 경고")
@@ -790,6 +845,7 @@ def main():
                 job["scenes"][j].update(look=looks[0], gesture=None, refixed=res[j]["reason"])
             vid, out, vdur, ranges = make_scenes_video(hg_key, scene_audio, names, scene_looks, engine, aspect,
                                                        title, vdir, gestures, tag="-fix")
+            out, ranges, job["av_sync"] = av_sync(cfg, out, ranges)
             res = check_ranges(out, ranges) or res
             bad = [j for j, r in enumerate(res) if not r["pass"]]
         for j, r in enumerate(res):

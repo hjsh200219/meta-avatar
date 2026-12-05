@@ -48,7 +48,7 @@ python3 "$S" --script 원고.txt --topic <영문-slug> [--person 이름] [--outf
           [--no-gestures] [--engine avatar_iv] [--aspect 9:16] [--gap 0.45] [--telegram "설명 줄"] [--audio-only]
 ```
 
-단계: ① 문장마다 정규화 → Fish 합성 → 받아쓰기 대조(0.85 미만 최대 4번 재합성) → 0.45초 쉼으로 결합 ② 복장(Jev) ③ 장면별 제스처(Jev) → HeyGen 장면 조합 렌더 → 실제 컷에 맞춘 확대 컷(펀치 인) ④ **립싱크 검사**(정면 관문) → (설정 시) LatentSync 입 모양 보정 → 입 모양 시트 ⑤ (선택) 텔레그램에 영상 + 입 모양 시트.
+단계: ① 문장마다 정규화 → Fish 합성 → 받아쓰기 대조(0.85 미만 최대 4번 재합성) → 0.45초 쉼으로 결합 ② 복장(Jev) ③ 장면별 제스처(Jev) → HeyGen 장면 조합 렌더 → 실제 컷에 맞춘 확대 컷(펀치 인) ④ **싱크 보정**(SyncNet 으로 입–소리 시차를 재서 화면을 늦춤) → **립싱크 검사**(정면 관문) → (설정 시) LatentSync 입 모양 보정 → 입 모양 시트 ⑤ (선택) 텔레그램에 영상 + 입 모양 시트.
 
 종료 코드: 0 정상 · 1 받아쓰기 확인 필요 문장 있음 · **3 립싱크 관문 실패(영상 안 보냄)** · **4 립싱크 검사 미실행(영상 안 보냄)**.
 
@@ -65,12 +65,16 @@ python3 "$S" --script 원고.txt --topic <영문-slug> [--person 이름] [--outf
 - 장면 경계의 자세 끊김은 **정면 그대로 짝수 장면만 12% 확대(펀치 인)** 해서 의도한 컷처럼 보이게 한다. 컷 지점은 계산값이 아니라 실제 영상에서 화면이 바뀐 프레임(HeyGen 이 장면마다 음성 끝을 약 25ms 자른다).
 - 장면 조합은 잘라 채우지 않는다 — 가로 사진 아바타는 9:16 장면 방식에서 멈춘다(`--aspect 16:9` 또는 `--no-gestures`).
 
+## 싱크 보정 (항상, 12-05)
+
+HeyGen 은 엔진·방식과 무관하게 입이 소리보다 1~3프레임(40~120ms) 먼저 움직인다 — SyncNet 실측 6편(Avatar 6·IV·V, 단일·장면 방식) 모두 −1~−3, 실제 앵커 영상은 +1. 사용자가 처음부터 말한 「싱크가 안 맞는다」의 원인이다. 렌더 직후 `syncnet_offset.py`(LatentSync 환경의 SyncNet, 1초·가운데에서 8초씩)로 재서 `sync_delay` 만큼 화면을 늦춘다(`delay_video`, 첫 프레임 복제·소리 그대로). 가중치가 없으면 기본 2프레임. 결과는 `job.json` `av_sync`. SyncNet offset 부호는 소리를 일부러 ±200ms 밀어 확인했다(소리 늦음 = 음수).
+
 ## 립싱크 보정 (LatentSync, 로컬·무료 — 설정 `relipsync: "latentsync"` 또는 `--relipsync latentsync`)
 
 HeyGen 은 한국어 ㅁ·ㅂ·ㅍ 입술 닫힘이 약하다. 렌더 뒤 LatentSync 1.5 로 입 주변을 다시 그리고, **입술을 닫아야 하는 짧은 창에서만** 보정 화면을 쓴다(`splice_bilabial`, 소리는 원래 트랙).
 - 실측(2026-12-05, 같은 30초 클립 같은 16개 시각): ㅁ·ㅂ·ㅍ 닫힘 HeyGen 4/11 → **LatentSync 9/11**(쉼 3/5 동일, 말할 때 입 열림 82%→77%). 얼굴 아래쪽이 조금 부드러워진다. MuseTalk 1.5 는 0/5·4/11 로 더 나빴다.
 - 속도 최적화(8초 구간 격자): 단계 20·guidance 1.5 = 881초 → **단계 10·guidance 1.0 = 367초**, 입 닫힘(4/4)·화면 차이 없음. 기본값은 10·1.0(`config.json latentsync.steps·guidance` 로 바꾼다). guidance 1.0 은 분류기 없는 안내를 꺼 UNet 을 단계마다 한 번만 돌린다.
-- 설치(Apple Silicon, 약 5GB): `git clone https://github.com/ssrsybz/LatentSync1.5-mac <dir>/repo` → uv 로 Python 3.10 환경 `<dir>/pyenv`(torch 2.4.1·eva-decord·mediapipe>=0.10.13,<0.10.30 — 원본 setup 의 conda·apt 는 쓰지 않는다) → `huggingface-cli download ByteDance/LatentSync-1.5 latentsync_unet.pt whisper/tiny.pt --local-dir <dir>/repo/checkpoints`. `<dir>` 기본은 `~/.local/share/latentsync-src`.
+- 설치(Apple Silicon, 약 5GB): `git clone https://github.com/ssrsybz/LatentSync1.5-mac <dir>/repo` → uv 로 Python 3.10 환경 `<dir>/pyenv`(torch 2.4.1·eva-decord·mediapipe>=0.10.13,<0.10.30 — 원본 setup 의 conda·apt 는 쓰지 않는다) → `huggingface-cli download ByteDance/LatentSync-1.5 latentsync_unet.pt whisper/tiny.pt auxiliary/syncnet_v2.model auxiliary/sfd_face.pth --local-dir <dir>/repo/checkpoints`(auxiliary 둘은 싱크 측정용). `<dir>` 기본은 `~/.local/share/latentsync-src`.
 - **무음 구간은 원본 프레임**(`splice_silence`): LatentSync 는 설정과 무관하게 무음에서 입을 살짝 연다(무음 프레임 입 닫힘 원본 67% → 보정 44~54%). 0.25초 이상 무음은 HeyGen 원본 프레임을 겹쳐 쓴다 — 전체 판 실측 쉼 1/5 → 3/5, ㅁ·ㅂ·ㅍ 10/11 유지, 경계에서 화면 튀지 않음.
 - 전체 판(27초, 복장·제스처) 실측: 보정 904초, 보정 전 쉼 3/5·ㅁ·ㅂ·ㅍ 3/11 → 최종 3/5·10/11.
 - **입술소리 창만 보정**(`bilabial_windows`·`splice_bilabial`, 12-05): 전체 보정은 말하는 내내 입을 덜 벌린다 — 모음 한가운데 평균 벌림 실제 앵커 0.056 · HeyGen 0.045 · 전체 보정 0.029(모음 중 닫혀 보이는 비율 2%·31%·43%). 그래서 초성 ㅁ·ㅂ·ㅃ·ㅍ 음절 시작 앞 0.08~뒤 0.10초, 받침 ㅁ·ㅂ 음절 끝 앞 0.10~뒤 0.08초 창(0.1초 미만 간격은 이음)만 보정 화면, 나머지(무음 포함)는 HeyGen 화면. 실측(영상 자체 소리 시각 기준): ㅁ·ㅂ·ㅍ 10/11 그대로, 모음 벌림 0.029 → 0.041, 쉼 3/5. 창 시각은 영상 자신의 트랙을 받아써 잰다(장면마다 약 25ms 잘림 반영 — 원래 음성 시각으로 재면 0.04초 늦어 닫힘이 8/11 로 낮게 나온다).

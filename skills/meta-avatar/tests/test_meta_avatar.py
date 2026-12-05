@@ -173,6 +173,22 @@ class BilabialWindows(unittest.TestCase):
         self.assertEqual(m.bilabial_windows([]), [])
 
 
+class SyncDelay(unittest.TestCase):
+    # SyncNet offset 음수 = 소리가 늦음(입이 먼저). HeyGen 은 -1~-3 프레임(12-05 실측) → 영상을 그만큼 늦춘다
+    def test_median_of_confident(self):
+        self.assertEqual(m.sync_delay([(-2, 7.1), (-2, 7.6)]), (2, "SyncNet"))
+
+    def test_low_confidence_dropped(self):
+        self.assertEqual(m.sync_delay([(-3, 6.4), (-1, 2.0)]), (3, "SyncNet"))
+
+    def test_no_measure_uses_default(self):
+        self.assertEqual(m.sync_delay([]), (2, "기본값"))
+
+    def test_video_late_or_huge_is_clamped(self):
+        self.assertEqual(m.sync_delay([(1, 6.0)]), (0, "SyncNet"))
+        self.assertEqual(m.sync_delay([(-9, 6.0)]), (5, "SyncNet"))
+
+
 class GestureFile(unittest.TestCase):
     def test_shape(self):
         g = m.load_gestures()
