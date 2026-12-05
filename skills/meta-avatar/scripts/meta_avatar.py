@@ -213,10 +213,15 @@ def duration(path):
     return float(run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path]).stdout)
 
 
-def fish_tts(key, voice, text, out):
+def fish_model(person):
+    """인물별 Fish 모델(클론마다 닮음이 다르다 — 문정권 s3-pro 0.862·s2.1-pro 0.781), 없으면 기본."""
+    return person.get("fish_model") or FISH_MODEL
+
+
+def fish_tts(key, voice, text, out, model=FISH_MODEL):
     body = json.dumps({"text": text, "reference_id": voice, "format": "mp3", "prosody": {"speed": 1.0}}).encode()
     req = urllib.request.Request("https://api.fish.audio/v1/tts", data=body, headers={
-        "Authorization": "Bearer " + key, "Content-Type": "application/json", "model": FISH_MODEL})
+        "Authorization": "Bearer " + key, "Content-Type": "application/json", "model": model})
     data = urllib.request.urlopen(req, timeout=180).read()
     if len(data) < 2000:
         raise RuntimeError(f"Fish 응답이 너무 작다({len(data)}B): {text}")
@@ -311,7 +316,7 @@ def telegram_photo(cfg, path, caption):
 
 # ---------- 단계 ----------
 
-def make_audio(sentences, voice, key, adir, gap, check, rhythm=(SLOW, MICRO_PAUSE)):
+def make_audio(sentences, voice, key, adir, gap, check, rhythm=(SLOW, MICRO_PAUSE), model=FISH_MODEL):
     tts = normalize_texts(sentences)
     json.dump([{"script": s, "tts": t} for s, t in zip(sentences, tts)],
               open(os.path.join(adir, "sentences.json"), "w"), ensure_ascii=False, indent=1)
@@ -320,7 +325,7 @@ def make_audio(sentences, voice, key, adir, gap, check, rhythm=(SLOW, MICRO_PAUS
         mp3, best, heard = os.path.join(adir, f"s{i:02d}.mp3"), -1.0, ""
         for k in range(TRIES if check else 1):
             tmp = os.path.join(adir, f"s{i:02d}_try{k}.mp3")
-            fish_tts(key, voice, phrase_commas(t) if rhythm else t, tmp)
+            fish_tts(key, voice, phrase_commas(t) if rhythm else t, tmp, model)
             if not check:
                 os.replace(tmp, mp3)
                 break
@@ -827,7 +832,7 @@ def main():
 
     print(f"[1/4] Fish 합성 — {pkey} · 문장 {len(sentences)}개 · 쉼 {a.gap}초")
     parts, report = make_audio(sentences, person["fish_voice"], fish_key, adir, a.gap, not a.no_check,
-                               rhythm=None if a.no_rhythm else rhythm_params(cfg))
+                               rhythm=None if a.no_rhythm else rhythm_params(cfg), model=fish_model(person))
     audio = build_track(parts, a.gap, adir, "vo.mp3")
     dur = duration(audio)
     weak = [r for r in report if a.no_check is False and r["score"] < PASS]

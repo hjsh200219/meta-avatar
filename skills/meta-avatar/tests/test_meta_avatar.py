@@ -231,6 +231,12 @@ class PhraseRhythm(unittest.TestCase):
         self.assertIn("concat=n=4:v=0:a=1", fc)
 
 
+class FishModel(unittest.TestCase):
+    def test_person_override_or_default(self):
+        self.assertEqual(m.fish_model({"fish_model": "s3-pro"}), "s3-pro")
+        self.assertEqual(m.fish_model({}), m.FISH_MODEL)
+
+
 class GestureFile(unittest.TestCase):
     def test_shape(self):
         g = m.load_gestures()
