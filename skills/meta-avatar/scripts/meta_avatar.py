@@ -3,7 +3,7 @@
 
 읽기 규칙: ../references/korean-tts-reading.md
   - 문장마다 tts-normalize.mjs 로 숫자·기호를 한글로 풀고, 문장마다 따로 합성해
-    문장 사이 0.45초(시작 0.3·끝 0.6) 무음으로 잇는다.
+    문장 사이 쉼(0.45초 기준, 문장 뜻·길이로 0.3~0.8초 · 시작 0.3·끝 0.6)으로 잇는다. 쉼은 작은 배경음.
   - 문장마다 mlx_whisper 로 다시 들어 원고와 맞지 않으면 최대 4번까지 다시 합성한다.
   - 렌더 뒤 lipsync_check.py 로 장면마다 얼굴(정면)을 검사하고 입 모양 시트를 만든다(건너뛸 수 없다).
 설정: $META_AVATAR_HOME(기본 ~/.config/meta-avatar)/config.json · people.json — README 참고.
@@ -13,6 +13,7 @@
                  [--aspect 9:16] [--gap 0.45] [--no-check] [--no-gestures] [--audio-only] [--telegram "설명"]
 """
 import argparse
+import array
 import datetime
 import difflib
 import json
@@ -25,6 +26,8 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import wave
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.expanduser("~")
@@ -38,6 +41,13 @@ ENGINES = {"heygen-avatar-6", "heygen-avatar-6-turbo", "avatar_v", "avatar_iv", 
 FISH_MODEL = "s2.1-pro"
 LEAD, TAIL, GAP = 0.3, 0.6, 0.45
 SLOW, MICRO_PAUSE = 1.10, 0.07  # 말 덩어리 끝 늘이기 배율·그 뒤 짧은 쉼(12-05 사용자 「문장 안 간격이 너무 일정」)
+ROOM_TONE = 0.0035  # 쉼을 채우는 분홍 잡음 진폭 — RMS 약 -63dB, Fish 자체 쉼(-61~-66dB) 수준(12-05 Fable: 디지털 0 은 배경음이 켜졌다 꺼짐)
+QUIET_DB = -40.0    # 이보다 작으면 쉼(말소리 아님)
+# 쉼에서 이를 보이며 웃는 문제(12-05 Astra·Fable 공통 1순위). 효과 미입증 — 16초 A/B 는 쉼 입 닫힘 35% → 51%였지만
+# 31초 전체 판은 지시 없는 지난 판과 같다(닫힘 4% → 6%, 웃음 59% → 64%; 렌더마다 편차가 더 크다). 말할 때 입 벌림은
+# 줄지 않아(0.050 → 0.051) 남겨 둔다. 설정 rest_prompt: false(끔)·문자열(바꿈).
+REST_PROMPT = ("Keep a calm, neutral, attentive expression. During silent pauses between sentences, rest the lips gently "
+               "closed with relaxed jaw — no smiling and no visible teeth. Speak with natural, clear articulation.")
 PASS, TRIES = 0.85, 4
 SCENE_MIN, SCENE_MAX, SCENE_TAIL_MIN, MAX_SCENES = 6.0, 12.0, 3.0, 50
 
@@ -147,13 +157,20 @@ def load_gestures():
     return {k: v for k, v in json.load(open(GESTURES, encoding="utf-8")).items() if not k.startswith("_")}
 
 
-def studio_body(scenes, engine, aspect, title, gestures):
-    """scenes: [{asset, gesture, look}] → POST /v3/videos type studio 본문. 장면마다 음성·제스처·각도를 따로 준다."""
+def rest_prompt(cfg):
+    v = cfg.get("rest_prompt", True)
+    return None if v is False else v if isinstance(v, str) else REST_PROMPT
+
+
+def studio_body(scenes, engine, aspect, title, gestures, rest=None):
+    """scenes: [{asset, gesture, look}] → POST /v3/videos type studio 본문. 장면마다 음성·제스처·각도를 따로 준다.
+    rest(쉼 표정 지시)는 제스처 지시 뒤에 붙이고, 제스처가 없는 장면에는 그것만 준다."""
     out = []
     for sc in scenes:
         inp = {"type": "avatar", "avatar_id": sc["look"], "audio_asset_id": sc["asset"], "engine": {"type": engine}}
-        if sc.get("gesture") in gestures:
-            inp["motion_prompt"] = gestures[sc["gesture"]]["motion_prompt"]
+        parts = ([gestures[sc["gesture"]]["motion_prompt"]] if sc.get("gesture") in gestures else []) + ([rest] if rest else [])
+        if parts:
+            inp["motion_prompt"] = " ".join(parts)
         out.append({"type": "avatar_video", "input": inp})
     return {"type": "studio", "title": title, "aspect_ratio": aspect, "resolution": "1080p", "scenes": out}
 
@@ -244,7 +261,59 @@ def trim_to_wav(src, dst):
 
 
 def silence(path, sec):
-    run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono", "-t", str(sec), path])
+    """쉼 파일 — 디지털 0 이 아니라 아주 작은 배경음(ROOM_TONE)으로 채운다."""
+    run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"anoisesrc=d={sec}:c=pink:r=44100:a={ROOM_TONE}:seed=7",
+         "-ac", "1", "-t", str(sec), path])
+
+
+def wav_envelope(path, hop=0.01):
+    """16비트 wav → hop 초마다 RMS(dBFS) 목록."""
+    with wave.open(path) as w:
+        sr, ch, raw = w.getframerate(), w.getnchannels(), w.readframes(w.getnframes())
+    x = array.array("h", raw)[::ch]
+    n = max(1, int(sr * hop))
+    out = []
+    for i in range(0, len(x) - n + 1, n):
+        seg = x[i:i + n]
+        ms = sum(v * v for v in seg) / n
+        out.append(10 * __import__("math").log10(ms / 32768.0 ** 2) if ms > 0 else -120.0)
+    return out
+
+
+def speech_level(path):
+    """말소리 구간(QUIET_DB 초과 프레임)의 평균 세기(dB)."""
+    import math
+    e = [v for v in wav_envelope(path) if v > QUIET_DB]
+    if not e:
+        return None
+    return 10 * math.log10(sum(10 ** (v / 10) for v in e) / len(e))
+
+
+def level_gains(levels, tol=0.5):
+    """문장별 세기 → 중앙값에 맞출 이득(dB). tol 미만 차이는 0(12-05 Fable: 문장 간 2.5~4dB 차)."""
+    ok = sorted(v for v in levels if v is not None)
+    if not ok:
+        return [0.0] * len(levels)
+    mid = ok[len(ok) // 2] if len(ok) % 2 else (ok[len(ok) // 2 - 1] + ok[len(ok) // 2]) / 2
+    return [0.0 if v is None or abs(mid - v) < tol else round(mid - v, 1) for v in levels]
+
+
+def sentence_gaps(sentences, base=GAP):
+    """문장 사이 쉼(초) — 고정값 대신 앞 문장 뜻·길이에 따라(12-05 Astra·Fable: 쉼 5개가 모두 0.450초).
+    질문 뒤 길게(답을 기다리는 틈) · 짧은 인사·맞장구 뒤 짧게 · 길이에 비례해 긴 문장 뒤 길게, 원고로 정해지는 ±0.05초 흔들림
+    (±0.03 은 긴 문장 셋이 0.52초로 몰렸다 — 12-05 전체 판)."""
+    out = []
+    for prev in sentences[:-1]:
+        syl = sum(1 for c in prev if "가" <= c <= "힣")
+        if prev.rstrip().endswith(("?", "？")):
+            g = base + 0.2
+        elif syl <= 6:
+            g = base - 0.12
+        else:  # 긴 문장일수록 숨을 더 쉰다 — 20음절 기준 음절당 0.004초(-0.05~+0.12)
+            g = base + min(0.12, max(-0.05, 0.004 * (syl - 20)))
+        g += (zlib.crc32(prev.encode("utf-8")) % 11 - 5) * 0.01
+        out.append(round(min(0.8, max(0.3, g)), 2))
+    return out
 
 
 def heygen(key, method, path, body=None):
@@ -346,6 +415,12 @@ def make_audio(sentences, voice, key, adir, gap, check, rhythm=(SLOW, MICRO_PAUS
         parts.append(wav)
         report.append({"i": i, "tts": t, "heard": heard, "score": best, "sec": round(duration(wav), 2)})
         print(f"  {i:02d} {best if check else '-'} {t}")
+    for wav, g, r in zip(parts, level_gains([speech_level(w) for w in parts]), report):
+        if g:  # 문장마다 따로 합성해 세기가 2~4dB 뛴다 — 중앙값에 맞춘다
+            tmp = wav.replace(".wav", "_lv.wav")
+            run(["ffmpeg", "-v", "error", "-y", "-i", wav, "-af", f"volume={g}dB", tmp])
+            os.replace(tmp, wav)
+            r["gain_db"] = g
     return parts, report
 
 
@@ -395,17 +470,55 @@ def phrase_commas(text):
                     for i, (w, f) in enumerate(zip(words, fin)))
 
 
-def rhythm_filter(bounds, finals, slow=SLOW, pause=MICRO_PAUSE):
+def refine_cuts(env, bounds, finals, hop=0.01, search=0.3, quiet=QUIET_DB, min_gap=0.08, pause=MICRO_PAUSE):
+    """받아쓰기 단어 경계는 실제 쉼보다 0.08~0.45초 이르다(12-05 Fable: 쉼 16곳 중 14곳이 모음 한가운데).
+    경계마다 ±search 초 안의 가장 조용한 곳으로 자르고, 구 끝 뒤 쉼은
+      - 그곳이 이미 min_gap 초 이상 조용하면(Fish 가 쉼표에서 쉼) 넣지 않고
+      - 조용한 곳(quiet dB 미만)이 없으면 넣지 않는다(늘이기만).
+    (자를 시각 목록, 단어마다 뒤에 넣을 쉼 초) 반환."""
+    n = len(finals)
+    cuts, pauses = list(bounds), [0.0] * n
+    for k in range(1, n):
+        lo, hi = max(cuts[k - 1] + 0.05, bounds[k] - search), min(bounds[k + 1] - 0.05, bounds[k] + search)
+        i0, i1 = max(0, int(round(lo / hop))), min(len(env), int(round(hi / hop)) + 1)
+        if i1 <= i0:
+            continue
+        idx = min(range(i0, i1), key=lambda i: env[i])
+        if env[idx] >= quiet:
+            cuts[k] = round((idx + 0.5) * hop, 3)
+            continue
+        a, b = idx, idx + 1
+        while a > i0 and env[a - 1] < quiet:
+            a -= 1
+        while b < i1 and env[b] < quiet:
+            b += 1
+        cuts[k] = round((a + b) / 2 * hop, 3)
+        if finals[k - 1] and (b - a) * hop < min_gap:
+            pauses[k - 1] = pause
+    return cuts, pauses
+
+
+def rhythm_filter(bounds, finals, slow=SLOW, pauses=None, fade=0.008):
     """단어 경계 bounds(len = 단어 수 + 1)로 자르고, 구 끝 단어는 slow 배로 늘이고(음높이 유지),
-    문장 끝이 아닌 구 끝 뒤에 pause 초 쉼을 넣어 잇는 ffmpeg filter_complex."""
+    pauses[k] 초의 배경음 쉼을 k 번째 단어 뒤에 넣어 잇는 ffmpeg filter_complex. 쉼 양옆 이음매는 fade 초 페이드.
+    pauses 가 없으면 문장 끝이 아닌 구 끝 뒤에 MICRO_PAUSE."""
     n, chains, labels = len(finals), [], []
+    if pauses is None:
+        pauses = [MICRO_PAUSE if f and k < n - 1 else 0.0 for k, f in enumerate(finals)]
     heads = "".join(f"[i{k}]" for k in range(n))
     for k, fin in enumerate(finals):
         tempo = f",atempo={1 / slow:.4f}" if fin else ""
-        chains.append(f"[i{k}]atrim=start={bounds[k]:.3f}:end={bounds[k + 1]:.3f},asetpts=PTS-STARTPTS{tempo}[s{k}]")
+        seg = (bounds[k + 1] - bounds[k]) * (slow if fin else 1.0)
+        fx = ""
+        if k > 0 and pauses[k - 1] > 0:
+            fx += f",afade=t=in:st=0:d={fade}"
+        if pauses[k] > 0 and k < n - 1:
+            fx += f",afade=t=out:st={max(0.0, seg - fade):.3f}:d={fade}"
+        chains.append(f"[i{k}]atrim=start={bounds[k]:.3f}:end={bounds[k + 1]:.3f},asetpts=PTS-STARTPTS{tempo}{fx}[s{k}]")
         labels.append(f"[s{k}]")
-        if fin and k < n - 1:
-            chains.append(f"aevalsrc=0:s=44100:d={pause}[z{k}]")
+        if pauses[k] > 0 and k < n - 1:
+            chains.append(f"anoisesrc=d={pauses[k]}:c=pink:r=44100:a={ROOM_TONE}:seed={k},"
+                          f"aformat=sample_rates=44100:channel_layouts=mono[z{k}]")
             labels.append(f"[z{k}]")
     return (f"[0:a]aformat=sample_rates=44100:channel_layouts=mono,asplit={n}{heads};" + ";".join(chains) + ";"
             + "".join(labels) + f"concat=n={len(labels)}:v=0:a=1[o]")
@@ -413,34 +526,47 @@ def rhythm_filter(bounds, finals, slow=SLOW, pause=MICRO_PAUSE):
 
 def phrase_rhythm(wav, work, slow=SLOW, pause=MICRO_PAUSE):
     """문장 wav 의 말 덩어리 끝을 늘인다 — Fish 는 단어 길이가 고르다(12-05 nPVI 25, 실제 앵커 44, 늘인 뒤 35).
-    단어 경계는 받아쓰기 시각, 받아쓰기가 비면 그대로 둔다."""
+    단어 경계는 받아쓰기 시각을 가장 조용한 곳으로 옮겨 쓴다(refine_cuts). 받아쓰기가 비면 그대로 둔다."""
     words = word_times(wav, work)
     if not words:
         return wav
     total = duration(wav)
     bounds = [0.0] + [(float(a["end"]) + float(b["start"])) / 2 for a, b in zip(words, words[1:])] + [total]
+    finals = phrase_final([w["word"] for w in words])
+    cuts, pauses = refine_cuts(wav_envelope(wav), bounds, finals, pause=pause)
     tmp = wav.replace(".wav", "_rhythm.wav")
     run(["ffmpeg", "-v", "error", "-y", "-i", wav, "-filter_complex",
-         rhythm_filter(bounds, phrase_final([w["word"] for w in words]), slow, pause), "-map", "[o]", tmp])
+         rhythm_filter(cuts, finals, slow, pauses), "-map", "[o]", tmp])
     os.replace(tmp, wav)
     return wav
 
 
-def build_track(parts, gap, adir, name, lead=True, end="tail"):
-    """문장 wav 들을 [시작 무음] 문장 (쉼) 문장 … [끝: tail 0.6초 | gap 쉼 | none] 으로 잇는다."""
-    lead_p, gap_p, tail_p = (os.path.join(adir, n) for n in ("_lead.wav", "_gap.wav", "_tail.wav"))
-    silence(lead_p, LEAD), silence(gap_p, gap), silence(tail_p, TAIL)
-    seq = [lead_p] if lead else []
+def build_track(parts, gaps, adir, name, lead=True, end="tail"):
+    """문장 wav 들을 [시작 쉼] 문장 (쉼) 문장 … [끝: tail 0.6초 | gap 쉼 | none] 으로 잇는다.
+    gaps: 한 값(모든 경계 같음) 또는 경계마다 목록 — end="gap" 이면 마지막 값이 끝 쉼(len(parts)개)."""
+    if not isinstance(gaps, (list, tuple)):
+        gaps = [gaps] * len(parts)
+    tmp = []
+
+    def pad(sec):
+        p = os.path.join(adir, f"_sil{len(tmp)}.wav")
+        silence(p, sec)
+        tmp.append(p)
+        return p
+    seq = [pad(LEAD)] if lead else []
     for i, p in enumerate(parts):
         seq.append(p)
         if i < len(parts) - 1:
-            seq.append(gap_p)
-    seq += {"tail": [tail_p], "gap": [gap_p], "none": []}[end]
+            seq.append(pad(gaps[i]))
+    if end == "tail":
+        seq.append(pad(TAIL))
+    elif end == "gap":
+        seq.append(pad(gaps[len(parts) - 1]))
     lst = os.path.join(adir, "_list.txt")
-    open(lst, "w").write("".join(f"file '{p}'\n" for p in seq))
+    open(lst, "w").write("".join(f"file '{os.path.abspath(p)}'\n" for p in seq))  # 목록 기준 상대 경로 꼬임 방지
     out = os.path.join(adir, name)
     run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c:a", "libmp3lame", "-b:a", "192k", out])
-    for p in (lead_p, gap_p, tail_p, lst):
+    for p in tmp + [lst]:
         os.unlink(p)
     return out
 
@@ -569,11 +695,11 @@ def ensure_outfit_look(key, base, choice, aspect, work):
     return look
 
 
-def make_scenes_video(key, scene_audio, gesture_names, looks, engine, aspect, title, vdir, gestures, tag=""):
+def make_scenes_video(key, scene_audio, gesture_names, looks, engine, aspect, title, vdir, gestures, tag="", rest=None):
     """장면마다 음성·제스처·아바타를 따로 준 studio 렌더 → 실제 컷 지점에 맞춘 펀치 인. (영상, 길이, 장면 구간) 반환."""
     scenes = [{"asset": heygen_upload(key, a), "gesture": g, "look": lk}
               for a, g, lk in zip(scene_audio, gesture_names, looks)]
-    vid = heygen(key, "POST", "/v3/videos", studio_body(scenes, engine, aspect, title, gestures))["data"]["video_id"]
+    vid = heygen(key, "POST", "/v3/videos", studio_body(scenes, engine, aspect, title, gestures, rest))["data"]["video_id"]
     raw, dur = wait_video(key, vid, vdir, f"{engine}-{aspect.replace(':', 'x')}-gestures{tag}-raw.mp4")
     dur = float(dur or duration(raw))
     secs = [duration(a) for a in scene_audio]
@@ -586,11 +712,13 @@ def make_scenes_video(key, scene_audio, gesture_names, looks, engine, aspect, ti
     return vid, out, dur, [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)]
 
 
-def make_video(key, audio, avatar, engine, aspect, title, vdir):
+def make_video(key, audio, avatar, engine, aspect, title, vdir, motion_prompt=None):
     asset = heygen_upload(key, audio)
-    vid = heygen(key, "POST", "/v3/videos", {"type": "avatar", "avatar_id": avatar, "engine": {"type": engine},
-                                             "audio_asset_id": asset, "title": title, "aspect_ratio": aspect,
-                                             "resolution": "1080p", "fit": "cover"})["data"]["video_id"]
+    body = {"type": "avatar", "avatar_id": avatar, "engine": {"type": engine}, "audio_asset_id": asset, "title": title,
+            "aspect_ratio": aspect, "resolution": "1080p", "fit": "cover"}
+    if motion_prompt:
+        body["motion_prompt"] = motion_prompt
+    vid = heygen(key, "POST", "/v3/videos", body)["data"]["video_id"]
     out, dur = wait_video(key, vid, vdir, f"{engine}-{aspect.replace(':', 'x')}.mp4")
     return vid, out, float(dur or duration(out))
 
@@ -648,25 +776,72 @@ def bilabial_windows(words, pre=0.08, post=0.10, merge=0.1):
                 win.append((s0 - pre, s0 + post))
             if code % 28 in BILABIAL_CODA:
                 win.append((s0 + d - post, s0 + d + pre))
+    return merge_windows([(max(a, 0.0), b) for a, b in win], merge)
+
+
+def merge_windows(win, merge=0.1):
+    """간격이 merge 초 미만인 창은 잇는다(깜빡임 방지). merge=0 이면 겹치는 것만."""
     out = []
     for a, b in sorted(win):
         if out and a - out[-1][1] < merge:
             out[-1] = (out[-1][0], max(b, out[-1][1]))
         else:
-            out.append((max(a, 0.0), b))
+            out.append((a, b))
     return [(round(a, 2), round(b, 2)) for a, b in out]
 
 
+def open_events(events, apertures, closed=0.012):
+    """원본이 이미 입을 닫은(최소 벌림 < closed) 입술소리는 뺀다 — 12-05 실측 남성 25곳 중 24곳, 여성 26곳 중 24곳을
+    HeyGen 이 이미 닫았다(시트 한 프레임과 1프레임 어긋날 뿐). 덮을수록 이음매만 는다. 잴 수 없으면(None) 모두 남긴다."""
+    if apertures is None:
+        return list(events)
+    return [e for e, ap in zip(events, apertures) if ap is None or ap >= closed]
+
+
+def speech_silences(video):
+    log = subprocess.run(["ffmpeg", "-hide_banner", "-i", video, "-af", "silencedetect=n=-40dB:d=0.15", "-f", "null", "-"],
+                         capture_output=True, text=True).stderr
+    return silence_ranges(log, duration(video), pad=0, min_len=0.15)
+
+
+def event_apertures(video, events):
+    """입술소리마다 원본의 최소 입 벌림(splice_mouth.py apertures). 돌릴 수 없으면 None."""
+    try:
+        r = subprocess.run(LIPSYNC_CMD + [SPLICE, "apertures", video, json.dumps(events)], capture_output=True, text=True,
+                           timeout=900)
+        return json.loads(r.stdout.strip().splitlines()[-1]) if r.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError, IndexError):
+        return None
+
+
+def clip_to_speech(win, silences, margin=0.04):
+    """창을 말하는 구간으로 자른다 — 받아쓰기 단어 시작이 쉼 안쪽으로 당겨져 창이 쉼을 덮으면, 쉼 동안
+    보정본(LatentSync 는 무음에서 입을 연다)이 쓰여 쉼 닫힘이 나빠진다(12-05 Fable: 여성판 2/5 → 0/5).
+    창 끝이 쉼 안에 있으면 쉼 시작+margin, 창 시작이 쉼 안에 있으면 쉼 끝-margin 으로. 한 프레임보다 짧아지면 버린다."""
+    out = []
+    for a, b in win:
+        for s, e in silences:
+            if s <= a <= e:
+                a = max(a, e - margin)
+            if s <= b <= e:
+                b = min(b, s + margin)
+        if b - a >= 0.04:
+            out.append((round(a, 2), round(b, 2)))
+    return out
+
+
+SPLICE = os.path.join(HERE, "splice_mouth.py")
+
+
 def splice_bilabial(relip, original, win, out):
-    """원본(HeyGen) 화면을 바탕으로, 입술을 닫아야 하는 짧은 창 win 에서만 보정본 화면을 쓴다. 소리는 원본 트랙.
+    """원본(HeyGen) 화면 위에, 입술을 닫아야 하는 짧은 창 win 에서만 보정본의 입 주변을 덧씌운다. 소리는 원본 트랙.
     LatentSync 는 ㅁ·ㅂ·ㅍ 입술 닫힘은 잘 맞추지만 말하는 내내 입을 덜 벌리고 무음에서 입을 연다(12-05 실측:
-    모음 평균 벌림 원본 0.045 → 보정 0.029, 실제 앵커 0.056). 창만 쓰면 닫힘은 그대로(8/11) 벌림 0.041.
-    보정본이 원본보다 짧으면 끝난 뒤에는 원본으로 돌아간다(마지막 프레임 반복 금지 — 12-05 Astra 지적)."""
-    en = "+".join(f"between(t,{a:.2f},{b:.2f})" for a, b in win)
-    run(["ffmpeg", "-v", "error", "-y", "-i", original, "-i", relip, "-filter_complex",
-         f"[0:v][1:v]overlay=0:0:eof_action=pass:repeatlast=0:enable='{en}'[v]", "-map", "[v]", "-map", "0:a?",
-         "-c:v", "libx264", "-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy", out])
-    return win
+    모음 평균 벌림 원본 0.045 → 보정 0.029, 실제 앵커 0.056) — 그래서 창만 쓴다.
+    화면 전체를 갈아 끼우면 창마다 밝기가 떨어져 깜빡인다(12-05 Fable) — splice_mouth.py 가 입 주변 마스크·색 맞추기·
+    원본이 이미 닫은 창 건너뛰기를 한다. 결과 기록(dict) 반환."""
+    r = subprocess.run(LIPSYNC_CMD + [SPLICE, original, relip, out, json.dumps(win)], capture_output=True, text=True,
+                       check=True)
+    return json.loads(r.stdout.strip().splitlines()[-1])
 
 
 def relipsync(cfg, video, work):
@@ -677,9 +852,16 @@ def relipsync(cfg, video, work):
     words = word_times(video, work)
     if words is None:
         return video, {"skipped": "받아쓰기 실패 — 창을 잴 수 없어 보정 없이 원본"}
-    win = bilabial_windows(words)
-    if not win:
+    events = bilabial_windows(words, merge=0.0)  # 입술소리 하나하나(겹치는 것만 합침)
+    if not events:
         return video, {"skipped": "입술소리 없음 — 보정할 창이 없어 원본"}
+    events = clip_to_speech(events, speech_silences(video))
+    if not events:
+        return video, {"skipped": "입술소리 창이 모두 쉼 안 — 원본"}
+    opened = open_events(events, event_apertures(video, events))
+    if not opened:
+        return video, {"skipped": f"HeyGen 이 입술소리 {len(events)}곳을 모두 이미 닫음 — 보정(추론) 생략", "events": len(events)}
+    win = merge_windows(opened, 0.1)
     ls = cfg.get("latentsync") or {}
     d = os.path.expanduser(ls.get("dir", "~/.local/share/latentsync-src"))
     py, repo = os.path.join(d, "pyenv", "bin", "python"), os.path.join(d, "repo")
@@ -697,12 +879,13 @@ def relipsync(cfg, video, work):
                         "--video_out_path", raw], cwd=repo, check=True, capture_output=True,
                        env={**os.environ, "PYTORCH_ENABLE_MPS_FALLBACK": "1"})
         out = video.replace(".mp4", "-relip.mp4")
-        splice_bilabial(raw, video, win, out)
+        spliced = splice_bilabial(raw, video, win, out)
     finally:
         for f in (wav, raw):
             if os.path.isfile(f):
                 os.unlink(f)
-    return out, {"engine": "latentsync", "sec": round(time.time() - t0), "windows": len(win)}
+    return out, {"engine": "latentsync", "sec": round(time.time() - t0), "events": len(events), "open": len(opened),
+                 "windows": len(win), **spliced}
 
 
 def try_relip(cfg, video, work):
@@ -856,15 +1039,20 @@ def main():
     print(f"[1/4] Fish 합성 — {pkey} · 문장 {len(sentences)}개 · 쉼 {a.gap}초")
     parts, report = make_audio(sentences, person["fish_voice"], fish_key, adir, a.gap, not a.no_check,
                                rhythm=None if a.no_rhythm else rhythm_params(cfg), model=fish_model(person))
-    audio = build_track(parts, a.gap, adir, "vo.mp3")
+    gaps = sentence_gaps(sentences, a.gap)  # 문장 사이 쉼 — 뜻·길이에 따라(12-05 Astra·Fable)
+    gaps_all = gaps + [a.gap]                # 장면 나누기용(마지막 문장 뒤)
+    audio = build_track(parts, gaps, adir, "vo.mp3")
     dur = duration(audio)
     weak = [r for r in report if a.no_check is False and r["score"] < PASS]
     job = {"person": pkey, "voice": person["fish_voice"], "avatar": avatar, "engine": engine, "aspect": aspect,
-           "gap": a.gap, "audio": audio, "audio_sec": round(dur, 2), "sentences": report}
+           "gap": a.gap, "gaps": gaps, "rest_prompt": rest_prompt(cfg) is not None, "audio": audio, "audio_sec": round(dur, 2), "sentences": report}
     print(f"음성 {dur:.1f}초 → {audio}")
     for r in weak:
         print(f"[확인 필요] {r['i']:02d} 점수 {r['score']} — 원고 「{r['tts']}」 / 받아쓰기 「{r['heard']}」", file=sys.stderr)
     status = 1 if weak else 0
+    # 음성 단계 기록을 먼저 남긴다 — 렌더가 실패해도(크레딧 부족 등) 쉼·음량·받아쓰기 결과가 남는다
+    with open(os.path.join(adir, "job.json"), "w", encoding="utf-8") as f:
+        json.dump(job, f, ensure_ascii=False, indent=1)
 
     if not a.audio_only:
         os.makedirs(vdir, exist_ok=True)
@@ -898,8 +1086,8 @@ def main():
                           f"— {choice['ko']} → look {look}")
         job["avatar"] = avatar
         if gestures_on:
-            groups = group_scenes([r["sec"] + a.gap for r in report])
-            scene_audio = [build_track([parts[i] for i in g], a.gap, adir, f"scene{j:02d}.mp3",
+            groups = group_scenes([r["sec"] + gaps_all[r["i"]] for r in report])
+            scene_audio = [build_track([parts[i] for i in g], [gaps_all[i] for i in g], adir, f"scene{j:02d}.mp3",
                                        lead=(j == 0), end="tail" if j == len(groups) - 1 else "gap")
                            for j, g in enumerate(groups)]
             texts = [" ".join(sentences[i] for i in g) for g in groups]
@@ -915,13 +1103,13 @@ def main():
                 print(f"  장면{j + 1} {sc['sec']}초 · {sc['gesture']}({sc['confidence']}) · {sc['text'][:40]}")
             print(f"[2/4] HeyGen 렌더(장면 {len(groups)}개·제스처) — {engine} · {aspect}")
             vid, out, vdur, ranges = make_scenes_video(hg_key, scene_audio, names, scene_looks, engine, aspect,
-                                                       title, vdir, gestures)
+                                                       title, vdir, gestures, rest=rest_prompt(cfg))
         else:
             print(f"[2/4] HeyGen 렌더 — {engine} · {aspect}")
-            vid, out, vdur = make_video(hg_key, audio, avatar, engine, aspect, title, vdir)
+            vid, out, vdur = make_video(hg_key, audio, avatar, engine, aspect, title, vdir, rest_prompt(cfg))
             edges, acc = [0.0], 0.0
-            for g in group_scenes([r["sec"] + a.gap for r in report]):
-                acc += sum(report[i]["sec"] + a.gap for i in g)
+            for g in group_scenes([r["sec"] + gaps_all[r["i"]] for r in report]):
+                acc += sum(report[i]["sec"] + gaps_all[i] for i in g)
                 edges.append(min(acc, vdur))
             edges[-1] = vdur
             ranges = [(edges[i], edges[i + 1]) for i in range(len(edges) - 1)]
@@ -946,7 +1134,7 @@ def main():
                 scene_looks[j], names[j] = looks[0], None
                 job["scenes"][j].update(look=looks[0], gesture=None, refixed=res[j]["reason"])
             vid, out, vdur, ranges = make_scenes_video(hg_key, scene_audio, names, scene_looks, engine, aspect,
-                                                       title, vdir, gestures, tag="-fix")
+                                                       title, vdir, gestures, tag="-fix", rest=rest_prompt(cfg))
             out, ranges, job["av_sync"] = av_sync(cfg, out, ranges)
             res = check_ranges(out, ranges) or res
             bad = [j for j, r in enumerate(res) if not r["pass"]]

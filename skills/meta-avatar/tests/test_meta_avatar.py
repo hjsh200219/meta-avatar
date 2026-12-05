@@ -3,6 +3,7 @@ import json
 import subprocess
 from unittest import mock
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -99,6 +100,25 @@ class StudioBody(unittest.TestCase):
         self.assertEqual((i0["avatar_id"], i0["audio_asset_id"], i0["motion_prompt"]), ("L1", "a0", "lean"))
         self.assertNotIn("motion_prompt", i1)
         self.assertEqual(i0["engine"], {"type": "heygen-avatar-6"})
+
+    def test_rest_prompt_added(self):  # 12-05 A/B: 쉼 입 닫힘 35% → 51%, 말할 때 벌림 그대로
+        scenes = [{"asset": "a0", "gesture": "hook", "look": "L1"}, {"asset": "a1", "gesture": None, "look": "L2"}]
+        b = m.studio_body(scenes, "heygen-avatar-6", "9:16", "t", {"hook": {"motion_prompt": "lean"}}, rest="REST")
+        i0, i1 = b["scenes"][0]["input"], b["scenes"][1]["input"]
+        self.assertEqual((i0["motion_prompt"], i1["motion_prompt"]), ("lean REST", "REST"))
+        self.assertLessEqual(len(m.REST_PROMPT) + max(len(v["motion_prompt"]) for v in m.load_gestures().values()), 1199)
+
+    def test_rest_prompt_config(self):
+        self.assertEqual(m.rest_prompt({}), m.REST_PROMPT)
+        self.assertIsNone(m.rest_prompt({"rest_prompt": False}))
+        self.assertEqual(m.rest_prompt({"rest_prompt": "x"}), "x")
+
+    def test_single_video_body_has_rest_prompt(self):
+        with mock.patch.object(m, "heygen_upload", return_value="as"), \
+             mock.patch.object(m, "heygen", return_value={"data": {"video_id": "v"}}) as hg, \
+             mock.patch.object(m, "wait_video", return_value=("o.mp4", 3.0)):
+            m.make_video("k", "a.mp3", "AV", "heygen-avatar-6", "9:16", "t", "/tmp", motion_prompt="REST")
+        self.assertEqual(hg.call_args[0][3]["motion_prompt"], "REST")
 
 
 class PunchIn(unittest.TestCase):
@@ -227,9 +247,9 @@ class PhraseRhythm(unittest.TestCase):
         self.assertEqual(m.rhythm_params({"rhythm": {"slow": 1.2}}), (1.2, 0.07))
 
     def test_filter_shape(self):
-        fc = m.rhythm_filter([0.0, 1.0, 2.0, 3.0], [False, True, True], slow=1.10, pause=0.07)
+        fc = m.rhythm_filter([0.0, 1.0, 2.0, 3.0], [False, True, True], slow=1.10)
         self.assertEqual(fc.count("atempo=0.9091"), 2)   # 구 끝 둘을 10% 늘인다
-        self.assertEqual(fc.count("aevalsrc"), 1)         # 문장 끝이 아닌 구 끝 뒤에만 짧은 쉼
+        self.assertEqual(fc.count("anoisesrc"), 1)        # 쉼 목록이 없으면 문장 끝이 아닌 구 끝 뒤에만 짧은 쉼
         self.assertIn("concat=n=4:v=0:a=1", fc)
 
 
@@ -248,23 +268,12 @@ class AstraReview(unittest.TestCase):
     def test_delay_in_seconds(self):  # 지적 2 — 원본 fps 와 무관하게 SyncNet 25fps 프레임을 초로
         self.assertEqual(m.delay_filter(2), "tpad=start_duration=0.080:start_mode=clone")
 
-    def test_overlay_returns_to_original_after_relip_ends(self):  # 지적 7 — 실제 ffmpeg
-        d = tempfile.mkdtemp()
-        orig, relip, out = (os.path.join(d, n) for n in ("o.mp4", "r.mp4", "x.mp4"))
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=red:s=32x32:r=25:d=2", "-f", "lavfi",
-                        "-i", "anullsrc=r=44100:cl=mono", "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", orig], check=True)
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=blue:s=32x32:r=25:d=1",
-                        "-c:v", "libx264", "-pix_fmt", "yuv420p", relip], check=True)
-        m.splice_bilabial(relip, orig, [(0.5, 1.8)], out)
-
-        def rgb(t):
-            raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(t), "-i", out, "-frames:v", "1", "-vf", "scale=1:1",
-                                  "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
-            return raw[0], raw[2]
-        r, b = rgb(0.7)
-        self.assertGreater(b, r)  # 창 안 · 보정본 있음 → 파랑
-        r, b = rgb(1.5)
-        self.assertGreater(r, b)  # 창 안이지만 보정본이 끝남 → 원본(빨강), 마지막 프레임 반복 아님
+    def test_splice_runs_mouth_script(self):  # 지적 7 의 재현 시험은 tests/test_splice_mouth.py 로 옮겼다(입 주변 덧씌우기)
+        done = subprocess.CompletedProcess([], 0, '{"windows_used": 2, "frames_blended": 9}\n', "")
+        with mock.patch.object(m.subprocess, "run", return_value=done) as run_:
+            info = m.splice_bilabial("r.mp4", "o.mp4", [(0.5, 0.7)], "x.mp4")
+        self.assertEqual(info["frames_blended"], 9)
+        self.assertIn(m.SPLICE, run_.call_args[0][0])
 
     def test_word_times_failure_ignores_stale_file(self):  # 지적 4
         d = tempfile.mkdtemp()
@@ -300,6 +309,115 @@ class AstraReview(unittest.TestCase):
         log = ("silence_start: 0.00\nsilence_end: 0.28\nsilence_start: 1.50\nsilence_end: 2.00\n"
                "silence_start: 3.00\nsilence_end: 3.10\nsilence_start: 5.40\n")
         self.assertEqual(m.pause_mids(log, 6.0), [1.75])  # 시작·끝 무음과 0.3초 미만은 뺀다
+
+
+class NaturalReview(unittest.TestCase):
+    """2026-12-05 Astra·Fable 자연스러움 검토 재현."""
+
+    @staticmethod
+    def env(n, quiet=()):
+        # 10ms 마다 dBFS — 기본은 말소리(-15dB), quiet 범위(프레임 번호)는 -60dB
+        e = [-15.0] * n
+        for a, b in quiet:
+            for i in range(a, b):
+                e[i] = -60.0
+        return e
+
+    def test_cut_moves_to_existing_pause_and_skips_extra_pause(self):  # Fable 5 — 모음 한가운데 자르기
+        # 받아쓰기 경계 0.45초는 말소리 한가운데, 실제 쉼은 0.60~0.75초(Fish 가 이미 0.15초 쉼)
+        cuts, pauses = m.refine_cuts(self.env(120, [(60, 75)]), [0.0, 0.45, 1.2], [True, True])
+        self.assertAlmostEqual(cuts[1], 0.675, places=2)
+        self.assertEqual(pauses, [0.0, 0.0])  # 이미 쉬었으니 더 넣지 않는다
+
+    def test_short_dip_gets_micro_pause(self):
+        cuts, pauses = m.refine_cuts(self.env(120, [(50, 53)]), [0.0, 0.45, 1.2], [True, True])
+        self.assertAlmostEqual(cuts[1], 0.515, places=2)
+        self.assertEqual(pauses, [m.MICRO_PAUSE, 0.0])
+
+    def test_no_quiet_point_only_lengthens(self):
+        cuts, pauses = m.refine_cuts(self.env(120), [0.0, 0.45, 1.2], [True, True])
+        self.assertEqual(pauses, [0.0, 0.0])  # 소리 큰 곳에 쉼을 박지 않는다
+
+    def test_non_final_boundary_no_pause(self):
+        _, pauses = m.refine_cuts(self.env(120, [(50, 53)]), [0.0, 0.45, 1.2], [False, True])
+        self.assertEqual(pauses, [0.0, 0.0])
+
+    def test_filter_pause_is_room_tone_with_fades(self):  # Fable 6 — 디지털 0 대신 배경음, 이음매 페이드
+        fc = m.rhythm_filter([0.0, 1.0, 2.0, 3.0], [False, True, True], slow=1.10, pauses=[0.0, 0.07, 0.0])
+        self.assertEqual(fc.count("atempo=0.9091"), 2)
+        self.assertEqual(fc.count("anoisesrc"), 1)
+        self.assertNotIn("aevalsrc", fc)
+        self.assertEqual(fc.count("afade=t=out"), 1)
+        self.assertEqual(fc.count("afade=t=in"), 1)
+        self.assertIn("concat=n=4:v=0:a=1", fc)
+
+    def test_silence_is_room_tone(self):
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "s.wav")
+        m.silence(p, 0.5)
+        log = subprocess.run(["ffmpeg", "-hide_banner", "-i", p, "-af", "astats", "-f", "null", "-"],
+                             capture_output=True, text=True).stderr
+        rms = float(re.search(r"RMS level dB: (-?[\d.]+)", log).group(1))
+        self.assertTrue(-70 < rms < -58, rms)  # Fish 자체 쉼(-61~-66dB) 수준
+        self.assertAlmostEqual(m.duration(p), 0.5, places=2)
+
+    def test_sentence_gaps_vary_by_meaning(self):  # Astra 2·Fable 4 — 고정 0.45초 대신
+        s = ["안녕하세요.", "이 영상은 헤이젠 아바타와 피시 오디오 음성을 합쳐 만든 삼십 초 샘플입니다.",
+             "왜 이렇게 만들었을까요?", "목소리와 얼굴을 각각 고를 수 있어서, 브랜드에 맞는 조합을 찾기도 쉽습니다.",
+             "끝까지 봐 주셔서 감사합니다."]
+        g = m.sentence_gaps(s, 0.45)
+        self.assertEqual(len(g), 4)
+        self.assertGreater(g[2], g[1])          # 질문 뒤는 길게(답을 기다리는 틈)
+        self.assertLess(g[0], 0.45)             # 짧은 인사 뒤는 짧게
+        self.assertTrue(all(0.3 <= x <= 0.8 for x in g), g)
+        self.assertGreater(len(set(g)), 2)      # 모두 같지 않다
+        self.assertEqual(m.sentence_gaps(s, 0.45), g)  # 같은 원고는 같은 결과(재현성)
+
+    def test_build_track_per_boundary_gaps(self):
+        d = tempfile.mkdtemp()
+        parts = []
+        for i in range(3):
+            p = os.path.join(d, f"p{i}.wav")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:r=44100:d=0.5", "-ac", "1", p],
+                           check=True)
+            parts.append(p)
+        out = m.build_track(parts, [0.2, 0.6], d, "t.mp3")
+        self.assertAlmostEqual(m.duration(out), m.LEAD + 1.5 + 0.8 + m.TAIL, delta=0.06)
+        cwd = os.getcwd()
+        try:  # 상대 경로 작업 폴더도 된다
+            os.chdir(os.path.dirname(d))
+            rel = os.path.basename(d)
+            m.build_track([os.path.join(rel, os.path.basename(p)) for p in parts], 0.3, rel, "r.mp3")
+        finally:
+            os.chdir(cwd)
+
+    def test_loudness_gains_to_median(self):  # Fable 8 — 문장 간 음량 차
+        self.assertEqual(m.level_gains([-12.0, -14.0, -13.0]), [-1.0, 1.0, 0.0])
+        self.assertEqual(m.level_gains([-13.0, -13.4]), [0.0, 0.0])  # 0.5dB 미만은 건드리지 않는다
+
+    def test_merge_windows(self):
+        self.assertEqual(m.merge_windows([(1.0, 1.2), (1.25, 1.4), (2.0, 2.2)], 0.1), [(1.0, 1.4), (2.0, 2.2)])
+
+    def test_open_events_only(self):  # HeyGen 이 이미 닫은 입술소리는 덮지 않는다(12-05: 25곳 중 24곳 이미 닫힘)
+        ev = [(1.0, 1.2), (1.25, 1.4), (3.0, 3.2)]
+        self.assertEqual(m.open_events(ev, [0.004, 0.03, None]), [(1.25, 1.4), (3.0, 3.2)])
+        self.assertEqual(m.open_events(ev, None), ev)  # 잴 수 없으면 모두 보정(보수적)
+
+    def test_relip_skips_inference_when_all_closed(self):
+        words = [{"word": "마음", "start": 1.0, "end": 1.4}]
+        with mock.patch.object(m, "word_times", return_value=words), \
+             mock.patch.object(m, "speech_silences", return_value=[]), \
+             mock.patch.object(m, "event_apertures", return_value=[0.003, 0.004]), \
+             mock.patch.object(m.subprocess, "run") as run_:
+            out, info = m.relipsync({}, "v.mp4", tempfile.mkdtemp())
+        self.assertEqual(out, "v.mp4")
+        self.assertIn("이미 닫음", info["skipped"])
+        run_.assert_not_called()
+
+    def test_windows_clipped_to_speech(self):  # Fable 2 — 쉼을 덮는 창이 쉼 닫힘을 망친다(여성판 2/5 → 0/5)
+        win = [(6.28, 6.46), (7.0, 7.2), (9.9, 10.3)]
+        sil = [(5.90, 6.59), (10.1, 10.6)]
+        self.assertEqual(m.clip_to_speech(win, sil), [(7.0, 7.2), (9.9, 10.14)])
 
 
 class GestureFile(unittest.TestCase):

@@ -15,7 +15,7 @@
 
 실행: uv run --python 3.12 --with mediapipe --with numpy --with opencv-python-headless python -I lipsync_check.py
         check VIDEO 0-6.2 6.2-13.6 …        → JSON 한 줄(구간별 detect·ratio·corr·pass·warn)
-        sheet VIDEO OUT.jpg 1.2 3.4 …       → 시각마다 입 주변을 잘라 한 장으로
+        sheet VIDEO OUT.jpg 1.2 3.4 …       → 시각마다(±1프레임 중 가장 닫힌 프레임) 입 주변을 잘라 한 장으로
 모델: ~/.cache/meta-avatar/face_landmarker.task(없으면 내려받는다, Google 공개 모델 3.7MB)
 """
 import json
@@ -135,15 +135,22 @@ def sheet(path, out, items, cell=(200, 140), per_row=6):
     mp, lm = landmarker()
     cells, info = [], []
     for kind, t in items:
-        raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{t:.3f}", "-i", path, "-frames:v", "1", "-f", "image2pipe",
-                              "-vcodec", "png", "-"], capture_output=True, check=True).stdout
-        im = cv2.cvtColor(cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+        best = None  # ±1프레임(40ms) 안에서 가장 닫힌 프레임 — 한 프레임 어긋남은 사람이 구별하지 못한다(12-05 Fable)
+        for dt in (-1.0 / FPS, 0.0, 1.0 / FPS):
+            raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{max(0.0, t + dt):.3f}", "-i", path, "-frames:v", "1",
+                                  "-f", "image2pipe", "-vcodec", "png", "-"], capture_output=True, check=True).stdout
+            im_ = cv2.cvtColor(cv2.imdecode(np.frombuffer(raw, np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+            r_ = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(im_)))
+            ap_ = None
+            if r_.face_landmarks:
+                q = r_.face_landmarks[0]
+                ap_ = abs(q[14].y - q[13].y) / (abs(q[152].y - q[10].y) or 1)
+            if best is None or (ap_ is not None and (best[2] is None or ap_ < best[2])):
+                best = (im_, r_, ap_)
+        im, r, ap = best
         h, w = im.shape[:2]
-        r = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(im)))
-        ap = None
         if r.face_landmarks:
             p = r.face_landmarks[0]
-            ap = abs(p[14].y - p[13].y) / (abs(p[152].y - p[10].y) or 1)
             x0, x1 = p[61].x * w, p[291].x * w
             y0, y1 = p[2].y * h, p[152].y * h
             pad = (x1 - x0) * 0.35

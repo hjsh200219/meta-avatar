@@ -1,6 +1,6 @@
 {
   "name": "meta-avatar",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "원고를 Fish Audio 목소리와 HeyGen 아바타가 말하는 한국어 쇼츠로 — 한글 숫자·기호 읽기 정규화, 문장 사이 쉼, 받아쓰기 대조, Jev 가 고르는 직업별 복장(최근 한국 출근룩)·장면별 제스처, 렌더 뒤 립싱크 검사(정면 얼굴 관문 + 입 모양 시트).",
   "author": { "name": "hjsh200219" },
   "license": "UNLICENSED",
