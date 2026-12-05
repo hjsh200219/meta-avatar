@@ -189,6 +189,48 @@ class SyncDelay(unittest.TestCase):
         self.assertEqual(m.sync_delay([(-9, 6.0)]), (5, "SyncNet"))
 
 
+class PhraseRhythm(unittest.TestCase):
+    # 사람은 말 덩어리 끝 음절을 늘인다 — 주제·연결 어미·쉼표 뒤와 문장 끝 단어만 늘인다(12-05 실측 nPVI 25 → 35)
+    def test_phrase_final_rules(self):
+        words = ["목소리는", "피시", "오디오가", "원고를", "읽어", "만들었고,", "화면", "속", "아바타는", "헤이젠이",
+                 "그", "음성에", "맞춰", "입", "모양과", "표정을", "움직였습니다."]
+        got = [i for i, f in enumerate(m.phrase_final(words)) if f]
+        self.assertEqual(got, [0, 5, 8, 16])
+
+    def test_short_sentence_only_last(self):
+        self.assertEqual(m.phrase_final(["안녕하세요."]), [True])
+        self.assertEqual(m.phrase_final(["끝까지", "봐", "주셔서", "감사합니다."]), [False, False, True, True])
+
+    def test_nouns_with_ending_letters_not_final(self):
+        # 화면·광고·정도 는 명사 — 「하면·했고·없이도」 같은 활용형만 끊는다
+        self.assertEqual(m.phrase_final(["화면", "광고", "정도", "이렇게", "하면,", "끝."]),
+                         [False, False, False, False, True, True])
+        self.assertEqual(m.phrase_final(["녹음", "없이도", "만들", "수", "있습니다."]), [False, True, False, False, True])
+        self.assertEqual(m.phrase_final(["문서", "독서", "고를", "수", "있어서", "좋습니다."]),
+                         [False, False, False, False, True, True])
+
+    def test_adnominal_not_final(self):
+        # 「만들 수 있는 방법」의 「있는」은 꾸미는 말이라 끊지 않는다
+        self.assertEqual(m.phrase_final(["만들", "수", "있는", "방법이", "많습니다."]), [False, False, False, False, True])
+
+    def test_phrase_commas(self):
+        # 합성 전에 말 덩어리 끝에 쉼표 — Fish 가 그 자리에서 숨을 고른다(이미 쉼표·문장 끝이면 그대로)
+        self.assertEqual(m.phrase_commas("이렇게 하면 촬영이나 녹음 없이도, 원고만으로 만들 수 있습니다."),
+                         "이렇게 하면, 촬영이나 녹음 없이도, 원고만으로 만들 수 있습니다.")
+        self.assertEqual(m.phrase_commas("브랜드에 맞는 조합을 찾기도 쉽습니다."), "브랜드에 맞는 조합을 찾기도 쉽습니다.")
+
+    def test_rhythm_params(self):
+        self.assertEqual(m.rhythm_params({}), (1.10, 0.07))
+        self.assertIsNone(m.rhythm_params({"rhythm": False}))
+        self.assertEqual(m.rhythm_params({"rhythm": {"slow": 1.2}}), (1.2, 0.07))
+
+    def test_filter_shape(self):
+        fc = m.rhythm_filter([0.0, 1.0, 2.0, 3.0], [False, True, True], slow=1.10, pause=0.07)
+        self.assertEqual(fc.count("atempo=0.9091"), 2)   # 구 끝 둘을 10% 늘인다
+        self.assertEqual(fc.count("aevalsrc"), 1)         # 문장 끝이 아닌 구 끝 뒤에만 짧은 쉼
+        self.assertIn("concat=n=4:v=0:a=1", fc)
+
+
 class GestureFile(unittest.TestCase):
     def test_shape(self):
         g = m.load_gestures()

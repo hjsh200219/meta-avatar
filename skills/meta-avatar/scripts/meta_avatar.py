@@ -36,6 +36,7 @@ CONFIG_DIR = os.environ.get("META_AVATAR_HOME") or os.path.join(HOME, ".config",
 ENGINES = {"heygen-avatar-6", "heygen-avatar-6-turbo", "avatar_v", "avatar_iv", "avatar_iii"}
 FISH_MODEL = "s2.1-pro"
 LEAD, TAIL, GAP = 0.3, 0.6, 0.45
+SLOW, MICRO_PAUSE = 1.10, 0.07  # 말 덩어리 끝 늘이기 배율·그 뒤 짧은 쉼(12-05 사용자 「문장 안 간격이 너무 일정」)
 PASS, TRIES = 0.85, 4
 SCENE_MIN, SCENE_MAX, SCENE_TAIL_MIN, MAX_SCENES = 6.0, 12.0, 3.0, 50
 
@@ -310,7 +311,7 @@ def telegram_photo(cfg, path, caption):
 
 # ---------- 단계 ----------
 
-def make_audio(sentences, voice, key, adir, gap, check):
+def make_audio(sentences, voice, key, adir, gap, check, rhythm=(SLOW, MICRO_PAUSE)):
     tts = normalize_texts(sentences)
     json.dump([{"script": s, "tts": t} for s, t in zip(sentences, tts)],
               open(os.path.join(adir, "sentences.json"), "w"), ensure_ascii=False, indent=1)
@@ -319,7 +320,7 @@ def make_audio(sentences, voice, key, adir, gap, check):
         mp3, best, heard = os.path.join(adir, f"s{i:02d}.mp3"), -1.0, ""
         for k in range(TRIES if check else 1):
             tmp = os.path.join(adir, f"s{i:02d}_try{k}.mp3")
-            fish_tts(key, voice, t, tmp)
+            fish_tts(key, voice, phrase_commas(t) if rhythm else t, tmp)
             if not check:
                 os.replace(tmp, mp3)
                 break
@@ -334,10 +335,86 @@ def make_audio(sentences, voice, key, adir, gap, check):
                 break
         wav = os.path.join(adir, f"s{i:02d}.wav")
         trim_to_wav(mp3, wav)
+        if rhythm:
+            phrase_rhythm(wav, adir, *rhythm)
         parts.append(wav)
         report.append({"i": i, "tts": t, "heard": heard, "score": best, "sec": round(duration(wav), 2)})
         print(f"  {i:02d} {best if check else '-'} {t}")
     return parts, report
+
+
+# 화면·광고·정도·장면처럼 같은 글자로 끝나는 명사가 많아 면·고·서·도·며 는 활용형만 센다
+PHRASE_ENDS = ("은", "는", "지만", "는데", "하면", "으면", "다면", "되면", "보면", "라면",
+               "었고", "았고", "였고", "했고", "되고", "있고", "없고", "에서",
+               "이도", "에도", "서도", "로도", "하며", "으며", "이며")
+ADNOMINAL = ("있는", "없는", "하는", "되는", "않는", "맞는", "보는", "쓰는", "주는", "받는", "가는", "오는", "드는", "나는")  # 꾸미는 말 — 뒤 명사와 붙여 읽는다
+
+
+def _connective_seo(core):
+    """「-아서/-어서」 와 줄인 꼴(해서·셔서·와서·워서): 서 앞 음절 모음이 ㅏ·ㅐ·ㅓ·ㅕ·ㅘ·ㅝ (독서·문서는 아님)."""
+    if len(core) < 2 or not core.endswith("서") or not "가" <= core[-2] <= "힣":
+        return False
+    return (ord(core[-2]) - 0xAC00) % 588 // 28 in {0, 1, 4, 6, 9, 14}
+
+
+def phrase_final(words):
+    """단어마다 말 덩어리 끝인지. 문장 끝 단어·쉼표 단어는 늘 끝, 네 단어 이상 문장에서는 주제(은·는)·연결 어미
+    (고·서·면·며·지만·는데)·도 로 끝나는 단어도 끝. 꾸미는 「있는·하는」류는 제외."""
+    out = []
+    for i, w in enumerate(words):
+        t = w.strip()
+        core = t.rstrip(",.?!")
+        rule = len(words) >= 4 and (core.endswith(PHRASE_ENDS) or _connective_seo(core)) and not core.endswith(ADNOMINAL)
+        out.append(i == len(words) - 1 or t.endswith(",") or rule)
+    return out
+
+
+def rhythm_params(cfg):
+    """config.json rhythm: false(끔) · true/없음(기본 1.10배·0.07초) · {"slow": 1.15, "pause": 0.1}."""
+    r = cfg.get("rhythm", True)
+    if r is False:
+        return None
+    r = r if isinstance(r, dict) else {}
+    return float(r.get("slow", SLOW)), float(r.get("pause", MICRO_PAUSE))
+
+
+def phrase_commas(text):
+    """말 덩어리 끝 단어 뒤에 쉼표를 넣은 합성용 글(마지막 단어·이미 문장부호로 끝나는 단어는 그대로)."""
+    words = text.split()
+    fin = phrase_final(words)
+    return " ".join(w + "," if f and i < len(words) - 1 and w[-1:] not in ",.?!" else w
+                    for i, (w, f) in enumerate(zip(words, fin)))
+
+
+def rhythm_filter(bounds, finals, slow=SLOW, pause=MICRO_PAUSE):
+    """단어 경계 bounds(len = 단어 수 + 1)로 자르고, 구 끝 단어는 slow 배로 늘이고(음높이 유지),
+    문장 끝이 아닌 구 끝 뒤에 pause 초 쉼을 넣어 잇는 ffmpeg filter_complex."""
+    n, chains, labels = len(finals), [], []
+    heads = "".join(f"[i{k}]" for k in range(n))
+    for k, fin in enumerate(finals):
+        tempo = f",atempo={1 / slow:.4f}" if fin else ""
+        chains.append(f"[i{k}]atrim=start={bounds[k]:.3f}:end={bounds[k + 1]:.3f},asetpts=PTS-STARTPTS{tempo}[s{k}]")
+        labels.append(f"[s{k}]")
+        if fin and k < n - 1:
+            chains.append(f"aevalsrc=0:s=44100:d={pause}[z{k}]")
+            labels.append(f"[z{k}]")
+    return (f"[0:a]aformat=sample_rates=44100:channel_layouts=mono,asplit={n}{heads};" + ";".join(chains) + ";"
+            + "".join(labels) + f"concat=n={len(labels)}:v=0:a=1[o]")
+
+
+def phrase_rhythm(wav, work, slow=SLOW, pause=MICRO_PAUSE):
+    """문장 wav 의 말 덩어리 끝을 늘인다 — Fish 는 단어 길이가 고르다(12-05 nPVI 25, 실제 앵커 44, 늘인 뒤 35).
+    단어 경계는 받아쓰기 시각, 받아쓰기가 비면 그대로 둔다."""
+    words = word_times(wav, work)
+    if not words:
+        return wav
+    total = duration(wav)
+    bounds = [0.0] + [(float(a["end"]) + float(b["start"])) / 2 for a, b in zip(words, words[1:])] + [total]
+    tmp = wav.replace(".wav", "_rhythm.wav")
+    run(["ffmpeg", "-v", "error", "-y", "-i", wav, "-filter_complex",
+         rhythm_filter(bounds, phrase_final([w["word"] for w in words]), slow, pause), "-map", "[o]", tmp])
+    os.replace(tmp, wav)
+    return wav
 
 
 def build_track(parts, gap, adir, name, lead=True, end="tail"):
@@ -711,6 +788,7 @@ def main():
     ap.add_argument("--aspect", help="9:16 · 16:9 · 1:1")
     ap.add_argument("--gap", type=float, default=GAP)
     ap.add_argument("--no-check", action="store_true", help="문장별 받아쓰기 대조를 건너뛴다")
+    ap.add_argument("--no-rhythm", action="store_true", help="말 덩어리 끝 늘이기를 끈다(기본 켬, config.json rhythm)")
     ap.add_argument("--audio-only", action="store_true")
     ap.add_argument("--no-gestures", action="store_true",
                     help="장면 나누기·Jev 제스처 없이 영상 하나로 만든다(기본은 6~12초 장면마다 Jev 가 제스처를 고른다)")
@@ -748,7 +826,8 @@ def main():
     open(os.path.join(adir, "script.txt"), "w", encoding="utf-8").write("\n".join(sentences) + "\n")
 
     print(f"[1/4] Fish 합성 — {pkey} · 문장 {len(sentences)}개 · 쉼 {a.gap}초")
-    parts, report = make_audio(sentences, person["fish_voice"], fish_key, adir, a.gap, not a.no_check)
+    parts, report = make_audio(sentences, person["fish_voice"], fish_key, adir, a.gap, not a.no_check,
+                               rhythm=None if a.no_rhythm else rhythm_params(cfg))
     audio = build_track(parts, a.gap, adir, "vo.mp3")
     dur = duration(audio)
     weak = [r for r in report if a.no_check is False and r["score"] < PASS]
