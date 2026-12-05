@@ -158,6 +158,21 @@ class SilenceRanges(unittest.TestCase):
         self.assertEqual(m.silence_ranges(log, 10.0), [(1.14, 1.56), (9.04, 10.0)])
 
 
+class BilabialWindows(unittest.TestCase):
+    def test_onset_and_coda(self):
+        # 「만든」: 만 초성 ㅁ → 음절 시작 앞 0.08~뒤 0.10 · 「합쳐」: 합 받침 ㅂ → 음절 끝 앞 0.10~뒤 0.08
+        words = [{"word": " 합쳐", "start": 4.04, "end": 4.36}, {"word": " 만든", "start": 4.60, "end": 4.92}]
+        self.assertEqual(m.bilabial_windows(words), [(4.10, 4.28), (4.52, 4.70)])
+
+    def test_close_windows_merge_and_no_hangul_ignored(self):
+        # 「밤비」: 밤 초성 ㅁ·받침 ㅁ, 비 초성 ㅂ — 서로 붙은 창은 하나로. 숫자·영문은 건너뛴다
+        words = [{"word": " 밤비", "start": 1.0, "end": 1.4}, {"word": " PC 30", "start": 2.0, "end": 2.4}]
+        self.assertEqual(m.bilabial_windows(words), [(0.92, 1.30)])
+
+    def test_empty(self):
+        self.assertEqual(m.bilabial_windows([]), [])
+
+
 class GestureFile(unittest.TestCase):
     def test_shape(self):
         g = m.load_gestures()

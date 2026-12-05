@@ -544,6 +544,47 @@ def silence_ranges(log, total, pad=0.04, min_len=0.15):
     return out
 
 
+BILABIAL_CODA = {16, 17, 18, 10, 11}  # 받침 ㅁ ㅂ ㅄ ㄻ ㄼ — 음절 끝에서 입술을 닫는다
+
+
+def bilabial_windows(words, pre=0.08, post=0.10, merge=0.1):
+    """입술을 닫아야 하는 순간(초성 ㅁ·ㅂ·ㅃ·ㅍ 음절 시작, 받침 ㅁ·ㅂ 음절 끝) 둘레 창 [(시작, 끝)].
+    음절 시각은 단어 시각을 글자 수로 나눠 어림한다. 간격이 merge 초 미만인 창은 잇는다(깜빡임 방지)."""
+    win = []
+    for w in words:
+        syl = [c for c in w.get("word", "") if "가" <= c <= "힣"]
+        if not syl:
+            continue
+        d = (float(w["end"]) - float(w["start"])) / len(syl)
+        for i, c in enumerate(syl):
+            code, s0 = ord(c) - 0xAC00, float(w["start"]) + i * d
+            if code // 588 in BILABIAL:
+                win.append((s0 - pre, s0 + post))
+            if code % 28 in BILABIAL_CODA:
+                win.append((s0 + d - post, s0 + d + pre))
+    out = []
+    for a, b in sorted(win):
+        if out and a - out[-1][1] < merge:
+            out[-1] = (out[-1][0], max(b, out[-1][1]))
+        else:
+            out.append((max(a, 0.0), b))
+    return [(round(a, 2), round(b, 2)) for a, b in out]
+
+
+def splice_bilabial(relip, original, words, out):
+    """원본(HeyGen) 화면을 바탕으로, 입술을 닫아야 하는 짧은 창에서만 보정본 화면을 쓴다. 소리는 원본 트랙.
+    LatentSync 는 ㅁ·ㅂ·ㅍ 입술 닫힘은 잘 맞추지만 말하는 내내 입을 덜 벌리고 무음에서 입을 연다(12-05 실측:
+    모음 평균 벌림 원본 0.045 → 보정 0.029, 실제 앵커 0.056). 창만 쓰면 닫힘은 그대로(8/11) 벌림 0.041."""
+    win = bilabial_windows(words)
+    if not win:
+        return splice_silence(relip, original, out)
+    en = "+".join(f"between(t,{a:.2f},{b:.2f})" for a, b in win)
+    run(["ffmpeg", "-v", "error", "-y", "-i", original, "-i", relip, "-filter_complex",
+         f"[0:v][1:v]overlay=0:0:enable='{en}'[v]", "-map", "[v]", "-map", "0:a", "-c:v", "libx264", "-crf", "18",
+         "-preset", "medium", "-pix_fmt", "yuv420p", "-c:a", "copy", "-shortest", out])
+    return win
+
+
 def splice_silence(relip, original, out):
     """말하는 구간은 보정본, 소리가 없는 구간(0.25초 이상)은 원본 프레임 — LatentSync 는 무음에서 입을 살짝 연다
     (12-05 실측: 무음 프레임 입 닫힘 원본 67% → 보정 44~54%, 설정과 무관). 소리는 원본 트랙."""
@@ -563,7 +604,7 @@ def splice_silence(relip, original, out):
 
 
 def relipsync(cfg, video, work):
-    """LatentSync(로컬)로 입 모양만 다시 맞춘다 — HeyGen 은 한국어 ㅁ·ㅂ·ㅍ 입술 닫힘이 약하다(12-05 실측 4/11 → 9/11).
+    """LatentSync(로컬)로 ㅁ·ㅂ·ㅍ 입 모양만 다시 맞춘다 — HeyGen 은 한국어 ㅁ·ㅂ·ㅍ 입술 닫힘이 약하다(12-05 실측 4/11 → 9/11).
     입력 음성은 영상 자신의 트랙(장면 방식은 장면마다 약 25ms 잘려 있다). LatentSync 는 16kHz 모노를 붙이므로
     결과에서 화면만 쓰고 소리는 원래 트랙을 다시 붙인다. 설정: config.json latentsync {dir, steps, guidance}."""
     ls = cfg.get("latentsync") or {}
@@ -582,7 +623,7 @@ def relipsync(cfg, video, work):
                     "--video_out_path", raw], cwd=repo, check=True, capture_output=True,
                    env={**os.environ, "PYTORCH_ENABLE_MPS_FALLBACK": "1"})
     out = video.replace(".mp4", "-relip.mp4")
-    splice_silence(raw, video, out)
+    splice_bilabial(raw, video, word_times(video, work), out)  # 영상 자신의 트랙으로 시각을 잰다(장면 잘림 반영)
     os.unlink(wav)
     os.unlink(raw)
     return out, round(time.time() - t0)

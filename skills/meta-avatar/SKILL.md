@@ -67,12 +67,14 @@ python3 "$S" --script 원고.txt --topic <영문-slug> [--person 이름] [--outf
 
 ## 립싱크 보정 (LatentSync, 로컬·무료 — 설정 `relipsync: "latentsync"` 또는 `--relipsync latentsync`)
 
-HeyGen 은 한국어 ㅁ·ㅂ·ㅍ 입술 닫힘이 약하다. 렌더 뒤 LatentSync 1.5 로 입 주변만 다시 그려 맞춘다(소리는 원래 트랙을 다시 붙인다).
+HeyGen 은 한국어 ㅁ·ㅂ·ㅍ 입술 닫힘이 약하다. 렌더 뒤 LatentSync 1.5 로 입 주변을 다시 그리고, **입술을 닫아야 하는 짧은 창에서만** 보정 화면을 쓴다(`splice_bilabial`, 소리는 원래 트랙).
 - 실측(2026-12-05, 같은 30초 클립 같은 16개 시각): ㅁ·ㅂ·ㅍ 닫힘 HeyGen 4/11 → **LatentSync 9/11**(쉼 3/5 동일, 말할 때 입 열림 82%→77%). 얼굴 아래쪽이 조금 부드러워진다. MuseTalk 1.5 는 0/5·4/11 로 더 나빴다.
 - 속도 최적화(8초 구간 격자): 단계 20·guidance 1.5 = 881초 → **단계 10·guidance 1.0 = 367초**, 입 닫힘(4/4)·화면 차이 없음. 기본값은 10·1.0(`config.json latentsync.steps·guidance` 로 바꾼다). guidance 1.0 은 분류기 없는 안내를 꺼 UNet 을 단계마다 한 번만 돌린다.
 - 설치(Apple Silicon, 약 5GB): `git clone https://github.com/ssrsybz/LatentSync1.5-mac <dir>/repo` → uv 로 Python 3.10 환경 `<dir>/pyenv`(torch 2.4.1·eva-decord·mediapipe>=0.10.13,<0.10.30 — 원본 setup 의 conda·apt 는 쓰지 않는다) → `huggingface-cli download ByteDance/LatentSync-1.5 latentsync_unet.pt whisper/tiny.pt --local-dir <dir>/repo/checkpoints`. `<dir>` 기본은 `~/.local/share/latentsync-src`.
 - **무음 구간은 원본 프레임**(`splice_silence`): LatentSync 는 설정과 무관하게 무음에서 입을 살짝 연다(무음 프레임 입 닫힘 원본 67% → 보정 44~54%). 0.25초 이상 무음은 HeyGen 원본 프레임을 겹쳐 쓴다 — 전체 판 실측 쉼 1/5 → 3/5, ㅁ·ㅂ·ㅍ 10/11 유지, 경계에서 화면 튀지 않음.
 - 전체 판(27초, 복장·제스처) 실측: 보정 904초, 보정 전 쉼 3/5·ㅁ·ㅂ·ㅍ 3/11 → 최종 3/5·10/11.
+- **입술소리 창만 보정**(`bilabial_windows`·`splice_bilabial`, 12-05): 전체 보정은 말하는 내내 입을 덜 벌린다 — 모음 한가운데 평균 벌림 실제 앵커 0.056 · HeyGen 0.045 · 전체 보정 0.029(모음 중 닫혀 보이는 비율 2%·31%·43%). 그래서 초성 ㅁ·ㅂ·ㅃ·ㅍ 음절 시작 앞 0.08~뒤 0.10초, 받침 ㅁ·ㅂ 음절 끝 앞 0.10~뒤 0.08초 창(0.1초 미만 간격은 이음)만 보정 화면, 나머지(무음 포함)는 HeyGen 화면. 실측(영상 자체 소리 시각 기준): ㅁ·ㅂ·ㅍ 10/11 그대로, 모음 벌림 0.029 → 0.041, 쉼 3/5. 창 시각은 영상 자신의 트랙을 받아써 잰다(장면마다 약 25ms 잘림 반영 — 원래 음성 시각으로 재면 0.04초 늦어 닫힘이 8/11 로 낮게 나온다).
+- guidance 를 2.0·2.5 로 올리면(분류기 없는 안내 켬) 모음 벌림이 0.026 → 0.029·0.031 로 조금 늘지만 시간은 약 2배 — 창 방식이 더 낫다. 측정 도구: ㅏ·ㅣ 벌림 차는 실제 앵커에서도 +0.004 라 이 방법으로는 가릴 수 없다(지표로 쓰지 않는다). 소리 크기–입 벌림 상관은 r 0.03~0.16 으로 너무 약해 A/V 시차 판단에 쓰지 않는다.
 - 얼굴 관문을 통과한 영상에만 적용하고, 입 모양 시트·전송 영상은 보정본이다(`job.json` 의 `video_heygen` 에 원본).
 
 ## 립싱크 검사 (건너뛸 수 없다)
