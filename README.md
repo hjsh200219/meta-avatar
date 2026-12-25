@@ -25,14 +25,14 @@ claude plugin install meta-avatar@meta-avatar
 1. 키: `FISH_AUDIO_API_KEY`·`HEYGEN_API_KEY`(필수), `JEV_API_KEY`(복장·제스처 선택 — 없으면 기본값), `TELEGRAM_BOT_TOKEN`(전송 시).
    환경변수로 두거나 설정의 `env_file` 에 둡니다.
 2. 설정: `config.example.json`·`people.example.json` 을 `~/.config/meta-avatar/` 에 `config.json`·`people.json` 으로 복사해 고칩니다.
-3. 도구: `ffmpeg`·`node`·`mlx_whisper`(Apple Silicon)·`uv`(립싱크 검사가 Python 3.12 + mediapipe 를 알아서 받습니다).
+3. 영상 제작에는 `ffmpeg`·`ffprobe`·`curl`·`mlx_whisper`(Apple Silicon)·`uv`가 필요합니다. 립싱크 검사는 uv로 Python 3.12와 MediaPipe를 준비합니다. **릴리스를 못 받을 때만** 소스 빌드용 `cargo`(Rust 1.89 이상)가 필요합니다.
 
 ## 사용
 
 Claude Code 에서 `/meta-avatar` 또는 「이 원고로 아바타 쇼츠 만들어줘」. 직접 실행:
 
 ```bash
-python3 skills/meta-avatar/scripts/meta_avatar.py --script 원고.txt --topic my-first-short --telegram "설명"
+bin/meta-avatar --script 원고.txt --topic my-first-short --telegram 설명
 ```
 
 종료 코드: `0` 정상 · `1` 받아쓰기 확인 필요 · `3` 립싱크 관문 실패(전송 안 함) · `4` 립싱크 검사 미실행(전송 안 함).
@@ -43,4 +43,19 @@ python3 skills/meta-avatar/scripts/meta_avatar.py --script 원고.txt --topic my
 
 - 실존 인물의 목소리·얼굴 복제는 본인 동의를 받은 뒤에만 등록하세요.
 - HeyGen 은 한국어 입 모양을 따로 지정할 수 없어, ㅁ·ㅂ·ㅍ 입술 닫힘이 약할 수 있습니다(시트로 확인).
-- 포함한 `tts-normalize.mjs`·`korean-numbers.mjs`·`jev.py` 는 이 플러그인이 혼자 돌도록 넣은 사본입니다.
+- 정규화 규칙은 [한국어 읽기 규칙](skills/meta-avatar/references/korean-tts-reading.md)과 함께 관리합니다.
+
+## 실행기와 재개
+
+플러그인 루트의 Bash 실행기는 현재 버전과 운영체제에 맞는 실행 파일을 캐시에서 찾습니다. 없으면 [GitHub 릴리스](https://github.com/hjsh200219/meta-avatar/releases)에서 압축 파일과 `SHA256SUMS`를 받고 해시가 일치할 때만 설치합니다. 체크섬이 없거나 일치하지 않으면 중단합니다.
+
+실행 파일은 macOS 11 이상(Apple Silicon·Intel), Linux x64, Windows x64(Git Bash)용입니다. 해시 확인에는 `sha256sum` 또는 `shasum`을, 압축 해제에는 `tar`(macOS·Linux) 또는 `unzip`(Windows)을 씁니다. 받아쓰기와 로컬 입 모양 보정에는 위에 적은 플랫폼 제약이 있습니다. 아래 명령으로 과금 없이 설치를 확인할 수 있습니다.
+
+```bash
+bin/meta-avatar --help
+bin/meta-avatar tts-normalize --self-test
+```
+
+같은 날 같은 주제와 원고·렌더 설정으로 다시 실행하면 영상 폴더의 `.render-*.json`에서 HeyGen 영상 ID를 읽습니다. 중단된 영상은 같은 ID로 다시 조회합니다. 새 영상이 필요하면 다른 `--topic`을 쓰세요. `--telegram`을 다시 지정하면 검사를 통과한 영상과 시트를 다시 보냅니다.
+
+보조 명령과 검증 방법은 [Rust 이식 기록](docs/rust-port.md)을 참고하세요. 영상 검사에는 MediaPipe와 OpenCV를, 선택한 로컬 보정에는 별도의 LatentSync 환경을 씁니다.

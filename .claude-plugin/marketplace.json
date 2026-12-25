@@ -6,6 +6,7 @@
     {
       "name": "meta-avatar",
       "source": "./",
+      "version": "0.4.0",
       "description": "원고 → 인물의 목소리·아바타 쇼츠(복장·제스처·립싱크 검사)"
     }
   ]

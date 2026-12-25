@@ -1,0 +1,82 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: read
+jobs:
+  build:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --target ${{ matrix.target }}
+          rustup default stable
+      - name: Check
+        working-directory: cli
+        run: |
+          cargo fmt --all --check
+          cargo test --locked --target ${{ matrix.target }}
+          cargo clippy --locked --all-targets --target ${{ matrix.target }} -- -D warnings
+      - name: Launcher
+        if: runner.os == 'Linux'
+        run: bash tests/launcher.sh
+      - name: Build
+        working-directory: cli
+        run: cargo build --locked --release --target ${{ matrix.target }}
+      - name: Check tag
+        run: |
+          version=$(sed -nE 's/.*"version": "([^"]+)".*/\1/p' .claude-plugin/plugin.json)
+          test "$GITHUB_REF_NAME" = "v$version"
+      - name: Archive
+        if: runner.os != 'Windows'
+        run: tar -czf "meta-avatar-${{ matrix.target }}.tar.gz" -C "cli/target/${{ matrix.target }}/release" meta-avatar
+      - name: Zip
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -LiteralPath "cli/target/${{ matrix.target }}/release/meta-avatar.exe" -DestinationPath "meta-avatar-${{ matrix.target }}.zip"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: ${{ matrix.target }}
+          path: meta-avatar-${{ matrix.target }}.*
+          if-no-files-found: error
+  release:
+    permissions:
+      contents: write
+    needs: build
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          merge-multiple: true
+          path: dist
+      - name: Publish verified tag
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          files=(meta-avatar-*.tar.gz meta-avatar-*.zip)
+          test "${#files[@]}" = 4
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${files[@]}" SHA256SUMS

@@ -20,7 +20,8 @@ metadata:
 
 - `config.json` — `output_audio_dir`·`output_video_dir`(결과 저장), `require_mount`(저장 위치가 외장 디스크면 그 마운트 경로 — 없으면 멈춘다), `env_file`(키 파일), `telegram.env_file`·`telegram.chat_id`.
 - 키(환경변수 우선, 없으면 `env_file`): `FISH_AUDIO_API_KEY`·`HEYGEN_API_KEY`(필수), `JEV_API_KEY`(복장·제스처 — 없으면 둘 다 기본값으로 계속), `TELEGRAM_BOT_TOKEN`(전송할 때만).
-- 도구: `ffmpeg`·`node`·`mlx_whisper`(받아쓰기·시트 시각)·`uv`(립싱크 검사 — Python 3.12 + mediapipe 를 알아서 받는다).
+- 도구: `ffmpeg`·`ffprobe`·`curl`·`mlx_whisper`(받아쓰기·시트 시각)·`uv`(립싱크 검사 — Python 3.12 + MediaPipe를 알아서 받는다).
+- 실행기는 버전별 캐시를 먼저 찾고, 없으면 GitHub 릴리스를 받아 `SHA256SUMS`와 대조한다. 릴리스를 못 받을 때만 `cargo`(Rust 1.89 이상)로 빌드한다. 해시 검증에 실패하면 중단한다.
 
 ## 인물
 
@@ -38,17 +39,18 @@ metadata:
 **새 인물** — 실존 인물의 목소리·얼굴 복제는 **본인 동의를 사용자에게 먼저 확인**한다. 확인 없이 만들지 않는다.
 1. 목소리: Fish 클론(1~2분 깨끗한 단독 발화 권장) → `fish_voice`.
 2. 아바타: HeyGen `POST /v3/avatars`(사진 `type: photo` 또는 영상 `type: digital_twin` + 동의 절차, 실존 인물이 아니면 `type: prompt` 합성 인물). **정면을 보고 입을 다문 세로 사진**으로 만든다 → `heygen_avatar`·`restyle_base`·`looks`.
-3. 사용자 `people.json` 에 넣고 `python3 -m unittest tests/test_meta_avatar.py`.
+3. 사용자 `people.json`에 넣고 선택할 키나 별칭과 `fish_voice`, 아바타 ID, `engine`을 확인한다.
 
 ## 실행
 
 ```bash
-S="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/skills/meta-avatar/../..}/skills/meta-avatar/scripts/meta_avatar.py"
-python3 "$S" --script 원고.txt --topic <영문-slug> [--person 이름] [--outfit auto|none|<복장id>] \
-          [--no-gestures] [--engine avatar_iv] [--aspect 9:16] [--gap 0.45] [--telegram "설명 줄"] [--audio-only]
+ROOT="${CLAUDE_PLUGIN_ROOT:-$HOME/.claude/skills/meta-avatar/../..}"
+"$ROOT"/bin/meta-avatar --script 원고.txt --topic my-first-short --outfit auto --engine avatar_iv --aspect 9:16 --gap 0.45 --telegram 설명
 ```
 
-단계: ① 문장마다 정규화 → 말 덩어리 끝에 쉼표 → Fish 합성 → 받아쓰기 대조(0.85 미만 최대 4번 재합성) → 말 덩어리 끝 단어 늘이기 → 문장 음량 맞추기 → 문장마다 다른 쉼(기본 0.45초 기준)으로 결합 ② 복장(Jev) ③ 장면별 제스처(Jev) → HeyGen 장면 조합 렌더 → 실제 컷에 맞춘 확대 컷(펀치 인) ④ **싱크 보정**(SyncNet 으로 입–소리 시차를 재서 화면을 늦춤) → **립싱크 검사**(정면 관문) → (설정 시) LatentSync 입 모양 보정 → 입 모양 시트 ⑤ (선택) 텔레그램에 영상 + 입 모양 시트.
+음성만 만들 때는 `--audio-only`를 쓴다. 전송을 요청받은 경우에만 `--telegram`을 넣는다. 같은 날 같은 주제·원고·설정으로 재개하면 영상 폴더의 `.render-*.json`에서 ID를 읽어 기존 렌더를 조회한다. 전송 옵션까지 반복하면 다시 전송된다. ID가 없는 접수 기록이 있으면 재요청 전에 HeyGen에서 접수 여부를 확인한다.
+
+단계: ① 문장마다 정규화 → 말 덩어리 끝에 쉼표 → Fish 합성 → 받아쓰기 대조(0.85 미만이면 최초 합성 포함 최대 4회 시도) → 말 덩어리 끝 단어 늘이기 → 문장 음량 맞추기 → 문장마다 다른 쉼(기본 0.45초 기준)으로 결합 ② 복장(Jev) ③ 장면별 제스처(Jev) → HeyGen 장면 조합 렌더 → 실제 컷에 맞춘 확대 컷(펀치 인) ④ **싱크 보정**(SyncNet 으로 입–소리 시차를 재서 화면을 늦춤) → **립싱크 검사**(정면 관문) → (설정 시) LatentSync 입 모양 보정 → 입 모양 시트 ⑤ (선택) 텔레그램에 영상 + 입 모양 시트.
 
 종료 코드: 0 정상 · 1 받아쓰기 확인 필요 문장 있음 · **3 립싱크 관문 실패(영상 안 보냄)** · **4 립싱크 검사 미실행(영상 안 보냄)**.
 
@@ -85,11 +87,11 @@ Fish 는 문장 안 단어 길이가 고르다 — 단어별 음절 길이 nPVI(
 
 ## 싱크 보정 (항상, 12-05)
 
-HeyGen 은 엔진·방식과 무관하게 입이 소리보다 1~3프레임(40~120ms) 먼저 움직인다 — SyncNet 실측 6편(Avatar 6·IV·V, 단일·장면 방식) 모두 −1~−3, 실제 앵커 영상은 +1. 사용자가 처음부터 말한 「싱크가 안 맞는다」의 원인이다. 렌더 직후 `syncnet_offset.py`(LatentSync 환경의 SyncNet, 1초·가운데에서 8초씩)로 재서 `sync_delay` 만큼 화면을 늦춘다(`delay_video`, 첫 프레임 복제·소리 그대로). 가중치가 없으면 기본 2프레임. 결과는 `job.json` `av_sync`. SyncNet offset 부호는 소리를 일부러 ±200ms 밀어 확인했다(소리 늦음 = 음수).
+HeyGen 은 엔진·방식과 무관하게 입이 소리보다 1~3프레임(40~120ms) 먼저 움직인다 — SyncNet 실측 6편(Avatar 6·IV·V, 단일·장면 방식) 모두 −1~−3, 실제 앵커 영상은 +1. 사용자가 처음부터 말한 「싱크가 안 맞는다」의 원인이다. 렌더 직후 `meta-avatar syncnet-offset`(LatentSync 환경의 SyncNet, 1초·가운데에서 8초씩)로 재서 `sync_delay` 만큼 화면을 늦춘다(`delay_video`, 첫 프레임 복제·소리 그대로). 가중치가 없으면 기본 2프레임. 결과는 `job.json` `av_sync`. SyncNet offset 부호는 소리를 일부러 ±200ms 밀어 확인했다(소리 늦음 = 음수).
 
 ## 립싱크 보정 (LatentSync, 로컬·무료 — 설정 `relipsync: "latentsync"` 또는 `--relipsync latentsync`)
 
-렌더 뒤 LatentSync 1.5 로 입 주변을 다시 그리고, **HeyGen 이 실제로 입을 닫지 않은 입술소리에서만, 입 주변에만** 덧씌운다(`splice_bilabial` → `splice_mouth.py`, 소리는 원래 트랙).
+렌더 뒤 LatentSync 1.5 로 입 주변을 다시 그리고, **HeyGen 이 실제로 입을 닫지 않은 입술소리에서만, 입 주변에만** 덧씌운다(`splice_bilabial` → `meta-avatar splice-mouth`, 소리는 원래 트랙).
 - **12-05 Fable 검토 뒤 고친 것**(남성·여성 전체 판 두 편 실측):
   - 화면 전체를 갈아 끼우던 옛 방식은 창마다 프레임 밝기가 −3.8 떨어지고 얼굴이 흐려져 0.2초씩 깜빡였다(167/788 프레임이 밝기 차 1 초과). 지금은 입 주변 타원 마스크 + 얼굴 밖 화소로 색 맞추기 + 창 첫·끝 프레임 반 섞기, YUV 4:4:4 그대로 섞는다(RGB 로 풀었다 묶으면 화면 전체 Y 가 1.6 떨어졌다). 실측 원본 대비 밝기 차 평균 0.018·최대 0.08, 1 초과 0/788.
   - 입술소리 하나하나 원본의 최소 입 벌림을 재서(`event_apertures`) **이미 닫은 곳은 덮지 않는다**(`open_events`) — 남성 28곳 중 25곳, 여성 29곳 중 26곳을 HeyGen 이 이미 닫았다. 모두 닫았으면 추론(약 20분)을 건너뛴다.
@@ -108,7 +110,7 @@ HeyGen 은 엔진·방식과 무관하게 입이 소리보다 1~3프레임(40~12
 
 ## 립싱크 검사 (건너뛸 수 없다)
 
-렌더 뒤 `scripts/lipsync_check.py`(mediapipe 얼굴 랜드마크)가 자동으로 돈다.
+렌더 뒤 `meta-avatar lipsync-check`(mediapipe 얼굴 랜드마크)가 자동으로 돈다.
 - **관문 — 장면마다 정면 얼굴 검출률 80% 이상.** 측면·가림이면 HeyGen 이 입을 못 맞춘다. 실패 장면은 정면 look·제스처 없음으로 **한 번** 자동 재렌더, 그래도 실패면 종료 코드 3 이고 영상을 보내지 않는다.
 - **경고 — 말/쉼 입 벌림 비(1.1 미만), 입 움직임·소리 상관(0.1 미만).** 장면마다 흔들리고 사람이 본 판단과 순위가 어긋나서 관문으로 쓰지 않는다. `job.json` 에 남긴다.
 - **입 모양 시트 `lipsync-sheet.jpg`** — ㅁ·ㅂ·ㅍ 로 시작하는 단어(입술이 닫혀야 함)와 문장 사이 쉼(입이 닫혀야 함)의 입 주변을 한 장에 모은다. 시각마다 ±1프레임(40ms) 중 가장 닫힌 프레임을 쓴다(12-05 — 한 프레임 어긋남은 사람이 구별하지 못하고, HeyGen 은 대부분 1프레임 어긋나게 닫는다). 영상과 함께 보내고, **보고 전에 직접 열어 본다.** 검은 칸은 얼굴을 못 찾은 시각이다.

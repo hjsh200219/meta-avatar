@@ -1,6 +1,6 @@
 # 한국어 TTS 읽기 규칙
 
-meta-avatar 가 원고를 Fish Audio 로 읽힐 때 따르는 규칙이다. 구현은 `scripts/tts-normalize.mjs`(규칙 N-1~N-15)와 단위 사전 `scripts/korean-numbers.mjs` `COUNTER_SYSTEM` 이다. 실행기(`scripts/meta_avatar.py`)가 문장마다 자동으로 적용한다.
+meta-avatar 가 원고를 Fish Audio 로 읽힐 때 따르는 규칙이다. 구현은 `cli/src/normalize.rs`(규칙 N-1~N-15, 단위 사전 포함) 이다. 실행기(`meta-avatar`)가 문장마다 자동으로 적용한다.
 
 ## 1. 지배 원칙 — 음성 원고는 전부 한글로 풀어 쓴다
 
@@ -37,7 +37,7 @@ meta-avatar 가 원고를 Fish Audio 로 읽힐 때 따르는 규칙이다. 구�
 | N-12 | `1.7배` | 일 점 칠 배 | 소수점 뒤는 자리마다, 띄우지 않음 |
 | N-15 | `Claude` `ChatGPT` … | 클로드·챗지피티 | 영문 그대로면 「클라우드」처럼 다른 단어로 읽힌다 |
 
-새 약어·고유명사는 `tts-normalize.mjs` 의 `ABBR`·`PRON` 에 넣는다.
+새 약어·고유명사는 `cli/src/normalize.rs` 의 `ABBR`·`PRON` 에 넣는다.
 
 ## 4. 문장 사이 쉼
 
@@ -58,3 +58,10 @@ meta-avatar 가 원고를 Fish Audio 로 읽힐 때 따르는 규칙이다. 구�
 | 상담은 1회 | 「이를」처럼 들림 | 정규화(일 회) |
 | 문장 첫머리의 「아홉 홀」 | 클론 보이스가 흐리게 읽음 | 다른 표현으로 바꿈 |
 | Claude | 「클라우드」 | N-15 발음 사전 |
+
+플러그인 루트에서 아래 명령으로 정규화만 확인할 수 있다. 음성 합성이나 API 호출은 없다.
+
+```bash
+bin/meta-avatar tts-normalize --self-test
+bin/meta-avatar tts-normalize 24시간에 5개
+```
