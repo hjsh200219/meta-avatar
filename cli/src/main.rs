@@ -48,6 +48,41 @@ fn config_dir() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".config/meta-avatar"))
 }
+
+// Caller files are data. External tools start in the installed skill, with no
+// relative search path, even when the caller's PATH starts with "." or ":".
+fn tool(program: impl AsRef<Path>) -> Command {
+    let program = program.as_ref();
+    let cwd = env::current_dir().ok();
+    let path = env::var_os("PATH").unwrap_or_default();
+    let dirs = env::split_paths(&path).filter(|p| {
+        p.is_absolute()
+            && cwd
+                .as_ref()
+                .is_none_or(|here| p != here && p.canonicalize().ok().as_ref() != Some(here))
+    });
+    let safe_path = env::join_paths(dirs).expect("PATH entries");
+    #[cfg(windows)]
+    let mut cmd = Command::new(if program.is_absolute() {
+        program.to_owned()
+    } else {
+        program.with_extension("exe")
+    });
+    #[cfg(not(windows))]
+    let mut cmd = Command::new(program);
+    cmd.current_dir(skill_dir())
+        .env("PATH", safe_path)
+        .env("NoDefaultCurrentDirectoryInExePath", "1")
+        .env_remove("PYTHONPATH")
+        .env_remove("PYTHONHOME")
+        .env_remove("PYTHONSTARTUP")
+        .env_remove("FFREPORT");
+    cmd
+}
+
+fn settings_path(value: &str) -> PathBuf {
+    config_dir().join(expand(value))
+}
 fn read_json(path: &Path) -> Result<Value> {
     serde_json::from_slice(&fs::read(path).with_context(|| path.display().to_string())?)
         .with_context(|| format!("JSON 오류: {}", path.display()))
@@ -81,7 +116,11 @@ fn load_config() -> Result<Value> {
         "require_mount",
     ] {
         if let Some(p) = cfg[k].as_str().filter(|s| !s.is_empty()) {
-            cfg[k] = json!(expand(p));
+            cfg[k] = if k == "env_file" {
+                json!(settings_path(p))
+            } else {
+                json!(std::path::absolute(expand(p))?)
+            };
         }
     }
     for kind in ["audio", "video"] {
@@ -94,7 +133,7 @@ fn load_config() -> Result<Value> {
 }
 fn secret(name: &str, cfg: &Value) -> Option<String> {
     env::var(name).ok().filter(|s| !s.is_empty()).or_else(|| {
-        let text = fs::read_to_string(expand(cfg["env_file"].as_str()?)).ok()?;
+        let text = fs::read_to_string(settings_path(cfg["env_file"].as_str()?)).ok()?;
         text.lines()
             .rev()
             .filter_map(|line| line.split_once('='))
@@ -122,7 +161,7 @@ fn resolve_person<'a>(people: &'a Value, name: Option<&str>) -> Result<(&'a str,
     )
 }
 fn duration(path: &Path) -> Result<f64> {
-    let r = Command::new("ffprobe")
+    let r = tool("ffprobe")
         .args([
             "-v",
             "error",
@@ -152,7 +191,8 @@ fn helper(name: &str, args: &[String], timeout_secs: u64) -> Result<Value> {
     {
         exe = path.into();
     }
-    let mut cmd = Command::new(exe);
+    ensure!(exe.is_absolute(), "보조 실행 파일은 절대 경로여야 합니다");
+    let mut cmd = tool(exe);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -175,11 +215,11 @@ fn helper(name: &str, args: &[String], timeout_secs: u64) -> Result<Value> {
         }
         if timeout_secs != 0 && start.elapsed() >= Duration::from_secs(timeout_secs) {
             #[cfg(unix)]
-            let _ = Command::new("kill")
+            let _ = tool("kill")
                 .args(["-KILL", "--", &format!("-{}", child.id())])
                 .output();
             #[cfg(windows)]
-            let _ = Command::new("taskkill")
+            let _ = tool("taskkill")
                 .args(["/T", "/F", "/PID", &child.id().to_string()])
                 .output();
             let _ = child.kill();
@@ -206,6 +246,10 @@ fn helper(name: &str, args: &[String], timeout_secs: u64) -> Result<Value> {
 }
 
 fn run() -> Result<i32> {
+    ensure!(
+        skill_dir().is_absolute() && config_dir().is_absolute() && home().is_absolute(),
+        "플러그인·설정·사용자 홈은 절대 경로여야 합니다"
+    );
     #[cfg(not(debug_assertions))]
     ensure!(
         env::var_os("META_AVATAR_TEST_SERVER").is_none()

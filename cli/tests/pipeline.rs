@@ -887,3 +887,42 @@ cp "$source" "$result"
     }
     assert_eq!(fixture.server.count("POST", "/v3/videos"), 1);
 }
+
+#[test]
+#[ignore = "로컬 HTTP, 기준 커밋, Python, ffmpeg, curl 필요"]
+fn curl_and_whisper_ignore_caller_settings() {
+    let fixture = Fixture::new();
+    let run = fixture.root.join("new");
+    let shared = run.join("shared");
+    fs::create_dir(&shared).unwrap();
+    fs::remove_file(run.join("tools/curl")).unwrap();
+    let marker = shared.join("curl.marker");
+    fs::write(
+        shared.join(".curlrc"),
+        format!("trace-ascii = \"{}\"\n", marker.display()),
+    )
+    .unwrap();
+    fs::write(
+        shared.join("sitecustomize.py"),
+        "import os\nopen(os.environ['IMPORT_MARKER'],'w').close()\n",
+    )
+    .unwrap();
+    let output = fixture
+        .command("new", "good", &["--no-gestures"])
+        .current_dir(&shared)
+        .env("CURL_HOME", &shared)
+        .env("PYTHONPATH", &shared)
+        .env("IMPORT_MARKER", shared.join("import.marker"))
+        .output()
+        .unwrap();
+    assert!(!marker.exists(), "curl loaded local settings");
+    assert!(
+        !shared.join("import.marker").exists(),
+        "Python imported local settings"
+    );
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

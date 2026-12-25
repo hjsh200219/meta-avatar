@@ -241,7 +241,7 @@ pub fn output(cmd: &mut Command) -> Result<Vec<u8>> {
 }
 pub fn dimensions(path: &Path) -> Result<(usize, usize)> {
     let b = output(
-        Command::new("ffprobe")
+        crate::tool("ffprobe")
             .args([
                 "-v",
                 "error",
@@ -320,18 +320,30 @@ fn bridge_payload(request: &Value) -> Result<(Vec<String>, Value)> {
 }
 fn bridge(request: &Value) -> Result<Value> {
     let (paths, numbers) = bridge_payload(request)?;
-    let mut child = Command::new("uv")
+    let paths = paths
+        .iter()
+        .map(std::path::absolute)
+        .collect::<std::io::Result<Vec<_>>>()?;
+    let mut child = crate::tool("uv")
+        .env_remove("UV_WORKING_DIRECTORY")
+        .env_remove("UV_PROJECT")
+        .env_remove("UV_CONFIG_FILE")
+        .env_remove("VIRTUAL_ENV")
         .args([
             "run",
             "-q",
+            "--no-project",
+            "--no-config",
+            "--no-env-file",
+            "--isolated",
             "--python",
             "3.12",
             "--with",
-            "mediapipe",
+            "mediapipe==1.5.0",
             "--with",
-            "numpy",
+            "numpy==2.5.5",
             "--with",
-            "opencv-python-headless",
+            "opencv-python-headless==5.1.0.95",
             "python",
             "-I",
         ])
@@ -374,7 +386,7 @@ fn check(path: &Path, ranges: &[(f64, f64)]) -> Result<Value> {
         let dw = if w <= h { 360 } else { 640 };
         let dh = ((h as f64 * dw as f64 / w as f64 / 2.0).round_ties_even() * 2.0) as usize;
         let raw = output(
-            Command::new("ffmpeg")
+            crate::tool("ffmpeg")
                 .args([
                     "-v",
                     "error",
@@ -407,7 +419,7 @@ fn check(path: &Path, ranges: &[(f64, f64)]) -> Result<Value> {
             })
             .collect();
         let audio = output(
-            Command::new("ffmpeg")
+            crate::tool("ffmpeg")
                 .args([
                     "-v",
                     "error",
@@ -467,7 +479,7 @@ fn sheet(path: &Path, out: &Path, items: &[(String, f64)]) -> Result<Value> {
     for (_, t) in items {
         for dt in [-1.0 / FPS, 0.0, 1.0 / FPS] {
             let bytes = output(
-                Command::new("ffmpeg")
+                crate::tool("ffmpeg")
                     .args([
                         "-v",
                         "error",
@@ -560,7 +572,7 @@ fn sheet(path: &Path, out: &Path, items: &[(String, f64)]) -> Result<Value> {
 }
 pub fn cli(args: &[String]) -> Result<Value> {
     match args.first().map(String::as_str) {
-        Some("face") if args.len() == 2 => face(Path::new(&args[1])),
+        Some("face") if args.len() == 2 => face(&std::path::absolute(&args[1])?),
         Some("sheet") if args.len() >= 3 => {
             let items = args[3..]
                 .iter()
@@ -569,7 +581,11 @@ pub fn cli(args: &[String]) -> Result<Value> {
                     Ok((k.to_string(), t.parse()?))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            sheet(Path::new(&args[1]), Path::new(&args[2]), &items)
+            sheet(
+                &std::path::absolute(&args[1])?,
+                &std::path::absolute(&args[2])?,
+                &items,
+            )
         }
         _ => {
             let args = if args.first().is_some_and(|a| a == "check") {
@@ -589,7 +605,7 @@ pub fn cli(args: &[String]) -> Result<Value> {
                     Ok((a.parse()?, b.parse()?))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            check(Path::new(&args[0]), &ranges)
+            check(&std::path::absolute(&args[0])?, &ranges)
         }
     }
 }

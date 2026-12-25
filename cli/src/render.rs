@@ -6,7 +6,6 @@ use serde_json::{Value, json};
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
     time::Duration,
 };
 
@@ -80,7 +79,7 @@ fn snap(t: f64, diffs: &[f64]) -> f64 {
 }
 
 fn frame_diffs(path: &Path) -> Result<Vec<f64>> {
-    let r = Command::new("ffmpeg")
+    let r = crate::tool("ffmpeg")
         .args(["-v", "error", "-i"])
         .arg(path)
         .args([
@@ -122,7 +121,7 @@ fn punch_in(raw: &Path, ranges: &[(f64, f64)], out: &Path) -> Result<()> {
     let filter = format!(
         "[0:v]split[a][b];[b]scale=iw*1.12:ih*1.12,crop=iw/1.12:ih/1.12:(iw-iw/1.12)/2:(ih-ih/1.12)*0.25[z];[a][z]overlay=0:0:enable='{enable}'[v]"
     );
-    let r = Command::new("ffmpeg")
+    let r = crate::tool("ffmpeg")
         .args(["-v", "error", "-y", "-i"])
         .arg(raw)
         .args([

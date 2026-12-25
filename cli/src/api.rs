@@ -4,7 +4,6 @@ use std::{
     fs,
     io::{self, Read, Write},
     path::Path,
-    process::Command,
     time::Duration,
 };
 
@@ -138,8 +137,8 @@ pub fn heygen_upload(key: &str, path: &Path) -> Result<String> {
 fn upload_at(url: &str, key: &str, path: &Path) -> Result<String> {
     let mut headers = tempfile::NamedTempFile::new()?;
     writeln!(headers, "X-Api-Key: {key}")?;
-    let output = Command::new("curl")
-        .args(["-s", "-X", "POST", "-H"])
+    let output = crate::tool("curl")
+        .args(["-q", "-s", "-X", "POST", "-H"])
         .arg(format!("@{}", headers.path().display()))
         .arg("-F")
         .arg(format!("file=@{};type=audio/mpeg", path.display()))
@@ -225,8 +224,8 @@ fn telegram_send_at(
         "TELEGRAM_BOT_TOKEN 형식이 올바르지 않다"
     );
     writeln!(config, "url = \"{}\"", url)?;
-    let output = Command::new("curl")
-        .args(["-s", "--max-time", "300", "-K"])
+    let output = crate::tool("curl")
+        .args(["-q", "-s", "--max-time", "300", "-K"])
         .arg(config.path())
         .arg("-F")
         .arg(format!("chat_id={chat}"))
@@ -255,7 +254,7 @@ fn telegram_send_at(
 pub fn telegram_video(cfg: &Value, path: &Path, caption: &str, w: u32, h: u32) -> Result<Value> {
     let (tok, chat) = telegram_creds(cfg)?;
     let small = path.to_string_lossy().replace(".mp4", ".tg.mp4");
-    let output = Command::new("ffmpeg")
+    let output = crate::tool("ffmpeg")
         .args(["-v", "error", "-y", "-i"])
         .arg(path)
         .args([

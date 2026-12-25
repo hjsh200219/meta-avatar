@@ -1,10 +1,12 @@
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
+#[cfg(test)]
+use std::process::Command;
 use std::{
     collections::{HashMap, HashSet},
     fs,
     path::{Path, PathBuf},
-    process::{Command, Output},
+    process::Output,
 };
 
 pub const PASS: f64 = 0.85;
@@ -15,7 +17,7 @@ fn path(p: &Path) -> String {
     p.to_string_lossy().into_owned()
 }
 fn run(args: &[&str]) -> Result<Output> {
-    let out = Command::new(args[0])
+    let out = crate::tool(args[0])
         .args(&args[1..])
         .output()
         .with_context(|| format!("{} 실행 실패", args[0]))?;
@@ -388,7 +390,7 @@ pub fn whisper(audio: &Path, work: &Path) -> Result<String> {
         "{}_stt",
         audio.file_stem().unwrap_or_default().to_string_lossy()
     );
-    let _ = Command::new("mlx_whisper")
+    let _ = crate::tool("mlx_whisper")
         .args([
             path(audio),
             "--model".into(),
@@ -418,7 +420,7 @@ fn word_times_with_command(audio: &Path, work: &Path, command: &Path) -> Option<
         .prefix("_words-")
         .tempdir_in(work)
         .ok()?;
-    let out = Command::new(command)
+    let out = crate::tool(command)
         .args([
             path(audio),
             "--model".into(),

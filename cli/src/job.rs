@@ -13,7 +13,6 @@ use std::{
     fs,
     io::Write,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 fn show(v: &Value) -> String {
@@ -426,7 +425,7 @@ impl Work<'_> {
     }
 
     fn sheet(&self, job: &mut Value, out: &Path, bad: &[usize], mut status: i32) -> Result<i32> {
-        let log = Command::new("ffmpeg")
+        let log = crate::tool("ffmpeg")
             .args(["-hide_banner", "-i"])
             .arg(out)
             .args(["-af", "silencedetect=n=-40dB:d=0.3", "-f", "null", "-"])

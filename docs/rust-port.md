@@ -60,7 +60,19 @@
 `skills/meta-avatar/scripts/` 아래 두 파일의 물리적 줄 수를 `wc -l`로 셌다. 실행 중 두 파일은 경로를 실행 인자로 받고 표준 입출력에는 숫자 JSON 배열이나 숫자만 쓴다. 임시 파일·ffmpeg·처리 순서·계산·판정은 Rust가 맡는다.
 
 - `landmarks.py` 53줄. MediaPipe FaceLandmarker와 OpenCV의 디코딩·크기 변환·문자 그리기·JPEG 인코딩을 호출한다. 옛 시트의 글자와 픽셀을 보존하기 위해 같은 OpenCV 연산을 쓴다. 검사 범위·프레임 선택·좌표·색상·배치·입 주변 합성은 Rust가 결정한다.
-- `syncnet.py` 26줄. LatentSync 환경의 PyTorch 검출기와 평가기를 불러와 오프셋·신뢰도를 반환한다. Rust가 영상을 자르고 검출 결과를 정렬하며 반올림과 보정량을 결정한다. 설치된 LatentSync 추론 명령 자체는 외부 도구로 유지한다.
+- `syncnet.py` 28줄. LatentSync 환경의 PyTorch 검출기와 평가기를 불러와 오프셋·신뢰도를 반환한다. Rust가 영상을 자르고 검출 결과를 정렬하며 반올림과 보정량을 결정한다. 설치된 LatentSync 추론 명령 자체는 외부 도구로 유지한다.
+
+## 0.4.0의 실행 폴더 보안 변경
+
+외부에서 받은 폴더 안에서 실행해도 그 폴더의 설정이나 프로그램이 실행 과정에 끼어들지 않도록 다음 동작을 바꿨다.
+
+- 상대 경로로 지정한 영상과 출력 파일은 호출 위치에서 절대 경로로 변환한다. ffmpeg·ffprobe·mlx_whisper·curl과 uv는 설치된 스킬 폴더에서 실행한다. 두 curl 호출 모두 첫 옵션으로 `-q`를 사용한다.
+- uv는 `--no-project --no-config --no-env-file --isolated`로 실행한다. Python 3.12와 MediaPipe 1.5.0, NumPy 2.5.5, opencv-python-headless 5.1.0.95를 사용한다. 캐시와 패키지 미러 환경변수는 유지한다.
+- 기존 SyncNet 보조 명령은 기본값으로 현재 폴더의 `eval/`과 PATH의 Python을 사용했다. 이제 `config.json`의 `latentsync.dir` 아래에서 `repo`와 `pyenv/bin/python`(Windows는 `pyenv/Scripts/python.exe`)을 찾는다. 기본 설치 폴더는 `~/.local/share/latentsync-src`다. 직접 지정하는 `--repo`와 `--python`은 신뢰하는 설치 위치의 절대 경로여야 한다. 보조 명령은 필수 파일이 없으면 누락 경로를 알리고 종료한다. 영상 제작 중 측정 실패 시에는 기존처럼 기본 2프레임을 쓴다.
+- SyncNet과 LatentSync는 Python의 `-I`로 실행하고 설치된 모델 저장소 경로를 명시한다. 상대 `env_file`과 `latentsync.dir`은 사용자 설정 폴더 기준이다. 플러그인과 설정 폴더를 환경변수로 바꿀 때는 절대 경로를 쓴다.
+- Bash 실행기와 Rust 자식 프로세스는 PATH의 상대 경로와 호출 폴더를 제외한다. Git Bash는 현재 폴더 자동 검색을 억제하고, Windows용 Rust 코드는 외부 도구의 `.exe`를 직접 실행한다. 명령 프롬프트나 배치 파일을 거치지 않는다.
+
+`cli/tests/isolation.rs`와 `cli/tests/pipeline.rs`는 호출 폴더에 둔 실행 파일·Python 모듈·curl 설정의 표식이 생성되지 않는지 확인한다. `tests/vision.sh`는 같은 조건에서 실제 모델로 상대 경로 입출력을 검사한다.
 
 ## 배포와 실행
 

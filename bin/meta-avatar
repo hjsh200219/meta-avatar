@@ -2,8 +2,21 @@
 # Rust가 없는 PC에서도 처음 실행할 수 있도록 Bash 3.2로 다운로드와 빌드만 연결한다.
 set -euo pipefail
 unset CDPATH
+export NoDefaultCurrentDirectoryInExePath=1
 umask 077
 fail_launcher() { printf 'meta-avatar: %s\n' "$1" >&2; exit 1; }
+# 외부 명령을 처음 실행하기 전에 빈 항목과 현재·상대 폴더를 검색 경로에서 뺀다.
+safe_path=
+IFS=: read -r -a entries <<< "$PATH"
+for entry in "${entries[@]}"; do
+    if [[ "$entry" == /* && ! "$entry" -ef . ]]; then
+        safe_path=${safe_path:+$safe_path:}$entry
+    fi
+done
+[[ -n "$safe_path" ]] || fail_launcher 'PATH에 절대 경로의 시스템 도구 폴더가 필요합니다.'
+export PATH="$safe_path"
+case "$HOME" in /*|[A-Za-z]:[\\/]*) ;; *) fail_launcher '홈 폴더는 절대 경로여야 합니다.' ;; esac
+case ${XDG_CACHE_HOME:-} in ''|/*|[A-Za-z]:[\\/]*) ;; *) unset XDG_CACHE_HOME ;; esac
 script=$0
 while [[ -L "$script" ]]; do
     link=$(readlink "$script")
@@ -58,7 +71,9 @@ if command -v curl >/dev/null && fetch_release_file "$archive"; then
         tar -xzOf "$tmp/$archive" "$exe" >"$tmp/$exe" || fail_launcher '릴리스 압축 파일을 확인하세요.'
     fi
 else
-    if ! command -v cargo >/dev/null && [[ -x "$HOME/.cargo/bin/cargo" ]]; then export PATH="$HOME/.cargo/bin:$PATH"; fi
+    if ! command -v cargo >/dev/null && [[ -x "$HOME/.cargo/bin/cargo" && ! "$HOME/.cargo/bin" -ef . ]]; then
+        export PATH="$HOME/.cargo/bin:$PATH"
+    fi
     command -v cargo >/dev/null || fail_launcher "v$version 릴리스를 받지 못했고 cargo가 없습니다. GitHub 연결을 확인하거나 https://rustup.rs 에서 Rust를 설치하세요."
     echo "meta-avatar v$version 릴리스를 받지 못해 소스에서 빌드합니다." >&2
     (cd "$root/cli" && CARGO_TARGET_DIR="$tmp/target" cargo build --release --locked) >&2 ||

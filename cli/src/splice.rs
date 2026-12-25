@@ -42,7 +42,7 @@ use std::{
     collections::BTreeMap,
     io::{Read, Write},
     path::Path,
-    process::{Child, ChildStdout, Command, Stdio},
+    process::{Child, ChildStdout, Stdio},
 };
 
 type Geometry = BTreeMap<usize, [f64; 4]>;
@@ -95,7 +95,7 @@ pub fn fit(x: &[f32], y: &[f32]) -> (f64, f64) {
 }
 fn probe(path: &Path) -> Result<(usize, usize, f64, String)> {
     let raw = output(
-        Command::new("ffprobe")
+        crate::tool("ffprobe")
             .args([
                 "-v",
                 "error",
@@ -128,7 +128,7 @@ fn probe(path: &Path) -> Result<(usize, usize, f64, String)> {
 }
 fn count_frames(path: &Path) -> Result<usize> {
     let r = output(
-        Command::new("ffprobe")
+        crate::tool("ffprobe")
             .args([
                 "-v",
                 "error",
@@ -155,7 +155,7 @@ struct Reader {
 }
 impl Reader {
     fn new(path: &Path, w: usize, h: usize, fps: f64, format: &str) -> Result<Self> {
-        let mut child = Command::new("ffmpeg")
+        let mut child = crate::tool("ffmpeg")
             .args(["-v", "error", "-i"])
             .arg(path)
             .args([
@@ -287,7 +287,7 @@ fn splice_frames(
     } else {
         vec![]
     };
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = crate::tool("ffmpeg");
     cmd.args([
         "-v",
         "error",
@@ -372,13 +372,13 @@ pub fn apertures(video: &Path, events: &[(f64, f64)]) -> Result<Value> {
 pub fn cli(args: &[String]) -> Result<Value> {
     match args.first().map(String::as_str) {
         Some("apertures") if args.len() == 3 => apertures(
-            Path::new(&args[1]),
+            &std::path::absolute(&args[1])?,
             &serde_json::from_str::<Vec<(f64, f64)>>(&args[2])?,
         ),
         _ if args.len() == 4 => splice(
-            Path::new(&args[0]),
-            Path::new(&args[1]),
-            Path::new(&args[2]),
+            &std::path::absolute(&args[0])?,
+            &std::path::absolute(&args[1])?,
+            &std::path::absolute(&args[2])?,
             &serde_json::from_str::<Vec<(f64, f64)>>(&args[3])?,
         ),
         _ => bail!(

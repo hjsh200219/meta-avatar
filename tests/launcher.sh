@@ -89,13 +89,21 @@ run_launcher(){
 }
 # Rust 설치가 없는 환경에서도 실제 HTTPS 다운로드와 압축 해제가 성공해야 한다.
 mkdir no-cargo
-for tool in bash dirname readlink sed uname mkdir mktemp rm cat curl awk cp chmod mv tar unzip cygpath; do
+for tool in bash dirname readlink sed uname mkdir mktemp rm cat curl awk cp chmod mv tar gzip unzip cygpath; do
     ln -s "$(command -v "$tool")" "no-cargo/$tool"
 done
+[[ -x "$tmp/no-cargo/gzip" && ! -e "$tmp/no-cargo/cargo" ]]
 for tool in sha256sum shasum; do
     if command -v "$tool" >/dev/null; then ln -s "$(command -v "$tool")" "no-cargo/$tool"; fi
 done
-PATH="$tmp/no-cargo" run_launcher 0
+cat >./uname <<'LOCAL'
+#!/bin/bash
+echo local > "$SITE/../local.marker"
+exit 90
+LOCAL
+chmod +x uname
+PATH=".:$tmp/no-cargo" run_launcher 0
+[[ ! -e local.marker ]]
 [[ $(wc -l <log) -eq 2 && $(grep -c 'v9.8.7' log) == 2 ]]
 STATUS=7 OFFLINE=1 run_launcher 7
 [[ $(wc -l <log) -eq 2 ]]
@@ -146,6 +154,11 @@ OFFLINE=1 TEST_OS=MSYS_NT-10.0 run_launcher 0
 unset XDG_CACHE_HOME
 mkdir -p "$HOME/.cargo/bin"
 mv tools/cargo "$HOME/.cargo/bin/cargo"
+(
+    cd "$HOME/.cargo/bin"
+    PATH="$tmp/no-cargo" OFFLINE=1 run_launcher 1
+    grep -q 'rustup.rs' err
+)
 PATH="$tmp/no-cargo" OFFLINE=1 "$launcher" tts-normalize '한글 인자' >first 2>first.err &
 first_pid=$!
 PATH="$tmp/no-cargo" OFFLINE=1 "$launcher" tts-normalize '한글 인자' >second 2>second.err &

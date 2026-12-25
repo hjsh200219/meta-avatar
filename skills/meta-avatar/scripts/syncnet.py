@@ -4,13 +4,15 @@ import json
 import os
 import sys
 
+repo, work = sys.argv[1:]
+if not sys.flags.isolated or not os.path.isabs(repo):
+    raise RuntimeError("SyncNet requires isolated Python and an absolute repository path")
 with contextlib.redirect_stdout(sys.stderr):
-    sys.path.insert(0, os.getcwd())
+    sys.path.insert(0, repo)
     from eval.syncnet import SyncNetEval
     from eval.syncnet_detect import SyncNetDetector
     net = SyncNetEval(device="cpu")
-    net.loadParameters("checkpoints/auxiliary/syncnet_v2.model")
-work = sys.argv[1]
+    net.loadParameters(os.path.join(repo, "checkpoints/auxiliary/syncnet_v2.model"))
 print(json.dumps([1]), flush=True)
 for line in sys.stdin:
     op, i, *crop = json.loads(line)

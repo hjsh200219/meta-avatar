@@ -311,7 +311,7 @@ fn changed(video: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(video.to_string_lossy().replace(".mp4", suffix))
 }
 fn ls_dir(cfg: &Value) -> PathBuf {
-    crate::expand(
+    crate::settings_path(
         cfg["latentsync"]["dir"]
             .as_str()
             .unwrap_or("~/.local/share/latentsync-src"),
@@ -396,7 +396,7 @@ pub fn av_sync(
     Ok((out, ranges, info))
 }
 fn delay_command(video: &Path, n: i32, out: &Path) -> Command {
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = crate::tool("ffmpeg");
     cmd.args(["-v", "error", "-y", "-i"])
         .arg(video)
         .args([
@@ -437,7 +437,7 @@ fn relipsync(cfg: &Value, video: &Path, work: &Path) -> Result<(PathBuf, Value)>
     }
     let words = words.expect("early_skip checked words");
     let events = bilabial_windows(&words, 0.08, 0.10, 0.0);
-    let log = Command::new("ffmpeg")
+    let log = crate::tool("ffmpeg")
         .args(["-hide_banner", "-i"])
         .arg(video)
         .args(["-af", "silencedetect=n=-40dB:d=0.15", "-f", "null", "-"])
@@ -488,7 +488,7 @@ fn relipsync(cfg: &Value, video: &Path, work: &Path) -> Result<(PathBuf, Value)>
     }
     let wav = work.join("_relip16k.wav");
     command_output(
-        Command::new("ffmpeg")
+        crate::tool("ffmpeg")
             .args(["-v", "error", "-y", "-i"])
             .arg(video)
             .args(["-vn", "-ac", "1", "-ar", "16000"])
@@ -498,10 +498,14 @@ fn relipsync(cfg: &Value, video: &Path, work: &Path) -> Result<(PathBuf, Value)>
     let start = Instant::now();
     let result = (|| {
         command_output(
-            Command::new(py)
+            crate::tool(py)
                 .args([
-                    "-m",
-                    "scripts.inference",
+                    "-I",
+                    "-c",
+                    "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run_module('scripts.inference',run_name='__main__',alter_sys=True)",
+                ])
+                .arg(&repo)
+                .args([
                     "--unet_config_path",
                     "configs/unet/stage2.yaml",
                     "--inference_ckpt_path",
@@ -564,14 +568,21 @@ pub fn try_relip(cfg: &Value, video: &Path, work: &Path) -> (PathBuf, Value) {
 pub fn cli(args: &[String]) -> Result<Value> {
     use std::io::{BufRead, BufReader, Write};
     use std::process::Stdio;
-    let mut python = PathBuf::from("python");
-    let mut repo = std::env::current_dir()?;
+    let install = ls_dir(&crate::load_config()?);
+    let mut python = python_path(&install);
+    let mut repo = install.join("repo");
     let mut pos = vec![];
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--python" | "--repo" => {
                 let value = args.get(i + 1).context("옵션 값 필요")?;
+                if !Path::new(value).is_absolute() {
+                    bail!(
+                        "{}에는 신뢰하는 설치 위치의 절대 경로를 지정하세요",
+                        args[i]
+                    );
+                }
                 if args[i] == "--python" {
                     python = PathBuf::from(value)
                 } else {
@@ -593,7 +604,36 @@ pub fn cli(args: &[String]) -> Result<Value> {
     let video = pos
         .first()
         .context("usage: meta-avatar syncnet-offset VIDEO [START ...]")?;
-    let dur = crate::duration(Path::new(video))?;
+    let video = std::path::absolute(video)?;
+    if !python.is_file() {
+        bail!(
+            "LatentSync Python 실행 파일이 없습니다: {}",
+            python.display()
+        );
+    }
+    #[cfg(windows)]
+    if !python
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        bail!("LatentSync Python은 .exe 실행 파일이어야 합니다");
+    }
+    if !repo.is_dir() {
+        bail!("LatentSync 저장소가 없습니다: {}", repo.display());
+    }
+    let repo = repo.canonicalize()?;
+    for path in [
+        "eval/syncnet.py",
+        "eval/syncnet_detect.py",
+        "checkpoints/auxiliary/syncnet_v2.model",
+        "checkpoints/auxiliary/sfd_face.pth",
+    ] {
+        let file = repo.join(path);
+        if !file.is_file() {
+            bail!("LatentSync 구성 파일이 없습니다: {}", file.display());
+        }
+    }
+    let dur = crate::duration(&video)?;
     let starts: Vec<f64> = if pos.len() > 1 {
         pos[1..]
             .iter()
@@ -609,10 +649,12 @@ pub fn cli(args: &[String]) -> Result<Value> {
     };
     let bridge = crate::skill_dir().join("scripts/syncnet.py");
     let tmp = tempfile::Builder::new().prefix("syncnet-").tempdir()?;
-    let mut child = Command::new(python)
+    let mut child = crate::tool(python)
+        .arg("-I")
         .arg(bridge)
-        .arg(tmp.path())
-        .current_dir(repo)
+        .arg(&repo)
+        .arg(std::path::absolute(tmp.path())?)
+        .current_dir(&repo)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -626,7 +668,7 @@ pub fn cli(args: &[String]) -> Result<Value> {
         let mut out = vec![];
         for (i, s) in starts.into_iter().enumerate() {
             let clip = tmp.path().join(format!("c{i}.mp4"));
-            command_output(&mut clip_command(Path::new(video), s, &clip))?;
+            command_output(&mut clip_command(&video, s, &clip))?;
             let res = tmp.path().join(format!("d{i}"));
             writeln!(input, "{}", json!([0, i]))?;
             input.flush()?;
@@ -665,7 +707,7 @@ pub fn cli(args: &[String]) -> Result<Value> {
     result
 }
 fn clip_command(video: &Path, start: f64, clip: &Path) -> Command {
-    let mut cmd = Command::new("ffmpeg");
+    let mut cmd = crate::tool("ffmpeg");
     cmd.args(["-v", "error", "-y", "-ss"])
         .arg(crate::python_float(start))
         .args(["-t", "8", "-i"])
@@ -823,9 +865,11 @@ print(json.dumps(calls))"#;
         std::fs::write(tmp.path().join("eval/syncnet_detect.py"),"class SyncNetDetector:\n def __init__(self,device,detect_results_dir):print('detect init')\n def __call__(self,video_path,min_track):print('detect log')\n").unwrap();
         use std::io::Write;
         let mut child = Command::new("python3")
+            .arg("-I")
             .arg(crate::skill_dir().join("scripts/syncnet.py"))
             .arg(tmp.path())
-            .current_dir(tmp.path())
+            .arg(tmp.path())
+            .current_dir(crate::skill_dir())
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
